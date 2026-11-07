@@ -1,0 +1,98 @@
+{
+  "branch": "ishar-ViT-B",
+  "revision": "b340598017bf78151f67e4cd5d163e2a0ce87f22",
+  "model": "vit_base_patch16_224.orig_in21k_ft_in1k",
+  "weights_sha256": "669b949ea91fd19217f200cee259780bde32210c1eb9a5af3859f0dd8346b2ec",
+  "device": {
+    "device": "mps",
+    "type": "mps",
+    "index": null,
+    "torch": "2.15.0",
+    "name": "Apple M5"
+  },
+  "timm": "1.0.31",
+  "batch_size": 64,
+  "images_per_run": 50000,
+  "smoke": false,
+  "seeds": [
+    46,
+    67,
+    1101
+  ],
+  "corruptions": [
+    "fog",
+    "brightness",
+    "snow",
+    "frost"
+  ],
+  "severities": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "methods": [
+    "without-tnt",
+    "with-tnt"
+  ],
+  "config": {
+    "data": {
+      "root": "/Users/isharghura/code/tnt/tnt-pytorch/data/imagenet-c-mirror",
+      "corruptions": [
+        "fog",
+        "brightness",
+        "snow",
+        "frost"
+      ],
+      "severities": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "num_examples": null,
+      "skip_examples": 0,
+      "order": "shuffle",
+      "batch_size": 64,
+      "num_workers": 4,
+      "normalize": null,
+      "drop_last": false
+    },
+    "model": {
+      "source": "timm",
+      "name": "vit_base_patch16_224.orig_in21k_ft_in1k",
+      "pretrained": true,
+      "num_classes": 1000,
+      "factory": null,
+      "checkpoint": null,
+      "logits": null,
+      "normalize": null
+    },
+    "adapt": {
+      "method": "tent",
+      "steps": 1,
+      "episodic": false,
+      "optimizer": "sgd",
+      "lr": 0.00025,
+      "beta1": 0.9,
+      "beta2": 0.999,
+      "momentum": 0.9,
+      "weight_decay": 0.0,
+      "epochs": 1,
+      "bn_eps": 1e-05,
+      "bn_momentum": 0.1
+    },
+    "runtime": {
+      "device": "mps",
+      "seed": 46,
+      "deterministic": true,
+      "amp": true,
+      "compile": false,
+      "max_batches": null,
+      "output_dir": "/Users/isharghura/code/tnt/tnt-pytorch/outputs/ishar-experiments",
+      "overwrite": false
+    }
+  }
+}

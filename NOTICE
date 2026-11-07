@@ -1,0 +1,47 @@
+tnt
+Copyright (c) 2026 The tnt Project Authors.
+
+This product includes contributions from:
+  Ishar Ghura
+  Tarek Ibrahim
+  Ashwin Srirankan
+
+tnt is licensed under the Apache License, Version 2.0. See LICENSE.
+
+tnt depends on, but does not bundle or redistribute, the following
+third-party libraries. Each is installed separately by end users through
+their own PyPI distribution and retains its own license and copyright:
+
+  huggingface-hub (https://github.com/huggingface/huggingface_hub)
+  Copyright Hugging Face
+  Licensed under the Apache License, Version 2.0.
+
+  numpy (https://numpy.org/)
+  Copyright (c) 2005-2025, NumPy Developers.
+  Licensed under the BSD 3-Clause License.
+
+  pillow (https://github.com/python-pillow/Pillow)
+  Copyright (c) 1997-2011 by Secret Labs AB
+  Copyright (c) 1995-2011 by Fredrik Lundh and contributors
+  Copyright (c) 2010 by Jeffrey A. Clark and contributors
+  Licensed under the MIT-CMU License.
+
+  safetensors (https://github.com/huggingface/safetensors)
+  Copyright Hugging Face
+  Licensed under the Apache License, Version 2.0.
+
+  timm (https://github.com/huggingface/pytorch-image-models)
+  Copyright 2019 Ross Wightman
+  Licensed under the Apache License, Version 2.0.
+
+  torch (https://github.com/pytorch/pytorch)
+  Copyright (c) 2016- Facebook, Inc. and the PyTorch contributors
+  Licensed under the BSD 3-Clause License.
+
+  torch-tpu (https://github.com/google-pytorch/torch_tpu), TPU installs only
+  Copyright The torch_tpu Authors
+  Licensed under the Apache License, Version 2.0.
+
+  torchvision (https://github.com/pytorch/vision)
+  Copyright (c) Soumith Chintala 2016
+  Licensed under the BSD 3-Clause License.

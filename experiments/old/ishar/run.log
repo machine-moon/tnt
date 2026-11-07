@@ -1,0 +1,243 @@
+Starting without-tnt/seed-46/fog/severity-1
+Completed without-tnt/seed-46/fog/severity-1 | 50,000 images | 69.90% accuracy | 239.5 s
+Starting with-tnt/seed-46/fog/severity-1
+Completed with-tnt/seed-46/fog/severity-1 | 50,000 images | 75.01% accuracy | 979.2 s
+Starting without-tnt/seed-46/brightness/severity-1
+Completed without-tnt/seed-46/brightness/severity-1 | 50,000 images | 79.48% accuracy | 251.5 s
+Starting with-tnt/seed-46/brightness/severity-1
+Completed with-tnt/seed-46/brightness/severity-1 | 50,000 images | 80.97% accuracy | 1021.7 s
+Starting without-tnt/seed-46/snow/severity-1
+Completed without-tnt/seed-46/snow/severity-1 | 50,000 images | 70.13% accuracy | 245.3 s
+Starting with-tnt/seed-46/snow/severity-1
+Completed with-tnt/seed-46/snow/severity-1 | 50,000 images | 73.76% accuracy | 998.7 s
+Starting without-tnt/seed-46/frost/severity-1
+Completed without-tnt/seed-46/frost/severity-1 | 50,000 images | 72.33% accuracy | 246.3 s
+Starting with-tnt/seed-46/frost/severity-1
+Completed with-tnt/seed-46/frost/severity-1 | 50,000 images | 75.19% accuracy | 1000.2 s
+Starting without-tnt/seed-46/fog/severity-2
+Completed without-tnt/seed-46/fog/severity-2 | 50,000 images | 65.27% accuracy | 250.5 s
+Starting with-tnt/seed-46/fog/severity-2
+Completed with-tnt/seed-46/fog/severity-2 | 50,000 images | 72.79% accuracy | 1013.0 s
+Starting without-tnt/seed-46/brightness/severity-2
+Completed without-tnt/seed-46/brightness/severity-2 | 50,000 images | 78.40% accuracy | 250.8 s
+Starting with-tnt/seed-46/brightness/severity-2
+Completed with-tnt/seed-46/brightness/severity-2 | 50,000 images | 80.06% accuracy | 1020.5 s
+Starting without-tnt/seed-46/snow/severity-2
+Completed without-tnt/seed-46/snow/severity-2 | 50,000 images | 55.06% accuracy | 246.6 s
+Starting with-tnt/seed-46/snow/severity-2
+Completed with-tnt/seed-46/snow/severity-2 | 50,000 images | 59.91% accuracy | 977.9 s
+Starting without-tnt/seed-46/frost/severity-2
+Completed without-tnt/seed-46/frost/severity-2 | 50,000 images | 61.11% accuracy | 243.0 s
+Starting with-tnt/seed-46/frost/severity-2
+Completed with-tnt/seed-46/frost/severity-2 | 50,000 images | 67.13% accuracy | 990.2 s
+Starting without-tnt/seed-46/fog/severity-3
+Completed without-tnt/seed-46/fog/severity-3 | 50,000 images | 58.05% accuracy | 245.4 s
+Starting with-tnt/seed-46/fog/severity-3
+Completed with-tnt/seed-46/fog/severity-3 | 50,000 images | 69.18% accuracy | 981.9 s
+Starting without-tnt/seed-46/brightness/severity-3
+Completed without-tnt/seed-46/brightness/severity-3 | 50,000 images | 76.35% accuracy | 237.8 s
+Starting with-tnt/seed-46/brightness/severity-3
+Completed with-tnt/seed-46/brightness/severity-3 | 50,000 images | 78.69% accuracy | 975.3 s
+Starting without-tnt/seed-46/snow/severity-3
+Completed without-tnt/seed-46/snow/severity-3 | 50,000 images | 56.50% accuracy | 249.2 s
+Starting with-tnt/seed-46/snow/severity-3
+Completed with-tnt/seed-46/snow/severity-3 | 50,000 images | 51.42% accuracy | 992.4 s
+Starting without-tnt/seed-46/frost/severity-3
+Completed without-tnt/seed-46/frost/severity-3 | 50,000 images | 51.27% accuracy | 242.6 s
+Starting with-tnt/seed-46/frost/severity-3
+Completed with-tnt/seed-46/frost/severity-3 | 50,000 images | 59.80% accuracy | 1005.7 s
+Starting without-tnt/seed-46/fog/severity-4
+Completed without-tnt/seed-46/fog/severity-4 | 50,000 images | 53.01% accuracy | 244.1 s
+Starting with-tnt/seed-46/fog/severity-4
+Completed with-tnt/seed-46/fog/severity-4 | 50,000 images | 66.15% accuracy | 981.9 s
+Starting without-tnt/seed-46/brightness/severity-4
+Completed without-tnt/seed-46/brightness/severity-4 | 50,000 images | 73.18% accuracy | 241.9 s
+Starting with-tnt/seed-46/brightness/severity-4
+Completed with-tnt/seed-46/brightness/severity-4 | 50,000 images | 76.79% accuracy | 988.8 s
+Starting without-tnt/seed-46/snow/severity-4
+Completed without-tnt/seed-46/snow/severity-4 | 50,000 images | 45.35% accuracy | 248.5 s
+Starting with-tnt/seed-46/snow/severity-4
+Completed with-tnt/seed-46/snow/severity-4 | 50,000 images | 21.39% accuracy | 992.7 s
+Starting without-tnt/seed-46/frost/severity-4
+Completed without-tnt/seed-46/frost/severity-4 | 50,000 images | 49.52% accuracy | 243.2 s
+Starting with-tnt/seed-46/frost/severity-4
+Completed with-tnt/seed-46/frost/severity-4 | 50,000 images | 59.02% accuracy | 979.9 s
+Starting without-tnt/seed-46/fog/severity-5
+Completed without-tnt/seed-46/fog/severity-5 | 50,000 images | 37.33% accuracy | 244.7 s
+Starting with-tnt/seed-46/fog/severity-5
+Completed with-tnt/seed-46/fog/severity-5 | 50,000 images | 57.58% accuracy | 1008.5 s
+Starting without-tnt/seed-46/brightness/severity-5
+Completed without-tnt/seed-46/brightness/severity-5 | 50,000 images | 68.49% accuracy | 244.1 s
+Starting with-tnt/seed-46/brightness/severity-5
+Completed with-tnt/seed-46/brightness/severity-5 | 50,000 images | 73.75% accuracy | 981.3 s
+Starting without-tnt/seed-46/snow/severity-5
+Completed without-tnt/seed-46/snow/severity-5 | 50,000 images | 38.87% accuracy | 243.1 s
+Starting with-tnt/seed-46/snow/severity-5
+Completed with-tnt/seed-46/snow/severity-5 | 50,000 images | 14.96% accuracy | 999.8 s
+Starting without-tnt/seed-46/frost/severity-5
+Completed without-tnt/seed-46/frost/severity-5 | 50,000 images | 42.51% accuracy | 250.7 s
+Starting with-tnt/seed-46/frost/severity-5
+Completed with-tnt/seed-46/frost/severity-5 | 50,000 images | 51.67% accuracy | 980.7 s
+Starting without-tnt/seed-67/fog/severity-1
+Completed without-tnt/seed-67/fog/severity-1 | 50,000 images | 69.90% accuracy | 242.7 s
+Starting with-tnt/seed-67/fog/severity-1
+Completed with-tnt/seed-67/fog/severity-1 | 50,000 images | 75.00% accuracy | 984.4 s
+Starting without-tnt/seed-67/brightness/severity-1
+Completed without-tnt/seed-67/brightness/severity-1 | 50,000 images | 79.48% accuracy | 249.1 s
+Starting with-tnt/seed-67/brightness/severity-1
+Completed with-tnt/seed-67/brightness/severity-1 | 50,000 images | 80.98% accuracy | 1001.1 s
+Starting without-tnt/seed-67/snow/severity-1
+Completed without-tnt/seed-67/snow/severity-1 | 50,000 images | 70.13% accuracy | 244.1 s
+Starting with-tnt/seed-67/snow/severity-1
+Completed with-tnt/seed-67/snow/severity-1 | 50,000 images | 73.75% accuracy | 980.2 s
+Starting without-tnt/seed-67/frost/severity-1
+Completed without-tnt/seed-67/frost/severity-1 | 50,000 images | 72.33% accuracy | 242.4 s
+Starting with-tnt/seed-67/frost/severity-1
+Completed with-tnt/seed-67/frost/severity-1 | 50,000 images | 75.14% accuracy | 1011.2 s
+Starting without-tnt/seed-67/fog/severity-2
+Completed without-tnt/seed-67/fog/severity-2 | 50,000 images | 65.27% accuracy | 243.2 s
+Starting with-tnt/seed-67/fog/severity-2
+Completed with-tnt/seed-67/fog/severity-2 | 50,000 images | 72.66% accuracy | 982.4 s
+Starting without-tnt/seed-67/brightness/severity-2
+Completed without-tnt/seed-67/brightness/severity-2 | 50,000 images | 78.40% accuracy | 242.7 s
+Starting with-tnt/seed-67/brightness/severity-2
+Completed with-tnt/seed-67/brightness/severity-2 | 50,000 images | 80.18% accuracy | 992.1 s
+Starting without-tnt/seed-67/snow/severity-2
+Completed without-tnt/seed-67/snow/severity-2 | 50,000 images | 55.06% accuracy | 248.5 s
+Starting with-tnt/seed-67/snow/severity-2
+Completed with-tnt/seed-67/snow/severity-2 | 50,000 images | 63.99% accuracy | 991.5 s
+Starting without-tnt/seed-67/frost/severity-2
+Completed without-tnt/seed-67/frost/severity-2 | 50,000 images | 61.11% accuracy | 242.6 s
+Starting with-tnt/seed-67/frost/severity-2
+Completed with-tnt/seed-67/frost/severity-2 | 50,000 images | 67.21% accuracy | 981.6 s
+Starting without-tnt/seed-67/fog/severity-3
+Completed without-tnt/seed-67/fog/severity-3 | 50,000 images | 58.05% accuracy | 247.9 s
+Starting with-tnt/seed-67/fog/severity-3
+Completed with-tnt/seed-67/fog/severity-3 | 50,000 images | 69.09% accuracy | 1002.5 s
+Starting without-tnt/seed-67/brightness/severity-3
+Completed without-tnt/seed-67/brightness/severity-3 | 50,000 images | 76.35% accuracy | 243.9 s
+Starting with-tnt/seed-67/brightness/severity-3
+Completed with-tnt/seed-67/brightness/severity-3 | 50,000 images | 78.61% accuracy | 981.7 s
+Starting without-tnt/seed-67/snow/severity-3
+Completed without-tnt/seed-67/snow/severity-3 | 50,000 images | 56.50% accuracy | 244.1 s
+Starting with-tnt/seed-67/snow/severity-3
+Completed with-tnt/seed-67/snow/severity-3 | 50,000 images | 51.81% accuracy | 998.4 s
+Starting without-tnt/seed-67/frost/severity-3
+Completed without-tnt/seed-67/frost/severity-3 | 50,000 images | 51.27% accuracy | 248.3 s
+Starting with-tnt/seed-67/frost/severity-3
+Completed with-tnt/seed-67/frost/severity-3 | 50,000 images | 60.12% accuracy | 985.9 s
+Starting without-tnt/seed-67/fog/severity-4
+Completed without-tnt/seed-67/fog/severity-4 | 50,000 images | 53.01% accuracy | 242.6 s
+Starting with-tnt/seed-67/fog/severity-4
+Completed with-tnt/seed-67/fog/severity-4 | 50,000 images | 66.22% accuracy | 994.0 s
+Starting without-tnt/seed-67/brightness/severity-4
+Completed without-tnt/seed-67/brightness/severity-4 | 50,000 images | 73.18% accuracy | 251.3 s
+Starting with-tnt/seed-67/brightness/severity-4
+Completed with-tnt/seed-67/brightness/severity-4 | 50,000 images | 76.58% accuracy | 990.9 s
+Starting without-tnt/seed-67/snow/severity-4
+Completed without-tnt/seed-67/snow/severity-4 | 50,000 images | 45.35% accuracy | 243.9 s
+Starting with-tnt/seed-67/snow/severity-4
+Completed with-tnt/seed-67/snow/severity-4 | 50,000 images | 25.18% accuracy | 979.3 s
+Starting without-tnt/seed-67/frost/severity-4
+Completed without-tnt/seed-67/frost/severity-4 | 50,000 images | 49.52% accuracy | 246.6 s
+Starting with-tnt/seed-67/frost/severity-4
+Completed with-tnt/seed-67/frost/severity-4 | 50,000 images | 58.93% accuracy | 1008.2 s
+Starting without-tnt/seed-67/fog/severity-5
+Completed without-tnt/seed-67/fog/severity-5 | 50,000 images | 37.33% accuracy | 243.5 s
+Starting with-tnt/seed-67/fog/severity-5
+Completed with-tnt/seed-67/fog/severity-5 | 50,000 images | 57.68% accuracy | 982.3 s
+Starting without-tnt/seed-67/brightness/severity-5
+Completed without-tnt/seed-67/brightness/severity-5 | 50,000 images | 68.49% accuracy | 242.4 s
+Starting with-tnt/seed-67/brightness/severity-5
+Completed with-tnt/seed-67/brightness/severity-5 | 50,000 images | 73.85% accuracy | 995.4 s
+Starting without-tnt/seed-67/snow/severity-5
+Completed without-tnt/seed-67/snow/severity-5 | 50,000 images | 38.87% accuracy | 249.1 s
+Starting with-tnt/seed-67/snow/severity-5
+Completed with-tnt/seed-67/snow/severity-5 | 50,000 images | 26.36% accuracy | 984.5 s
+Starting without-tnt/seed-67/frost/severity-5
+Completed without-tnt/seed-67/frost/severity-5 | 50,000 images | 42.51% accuracy | 242.2 s
+Starting with-tnt/seed-67/frost/severity-5
+Completed with-tnt/seed-67/frost/severity-5 | 50,000 images | 46.35% accuracy | 978.4 s
+Starting without-tnt/seed-1101/fog/severity-1
+Completed without-tnt/seed-1101/fog/severity-1 | 50,000 images | 69.90% accuracy | 243.1 s
+Starting with-tnt/seed-1101/fog/severity-1
+Completed with-tnt/seed-1101/fog/severity-1 | 50,000 images | 75.02% accuracy | 995.0 s
+Starting without-tnt/seed-1101/brightness/severity-1
+Completed without-tnt/seed-1101/brightness/severity-1 | 50,000 images | 79.48% accuracy | 248.4 s
+Starting with-tnt/seed-1101/brightness/severity-1
+Completed with-tnt/seed-1101/brightness/severity-1 | 50,000 images | 81.04% accuracy | 986.7 s
+Starting without-tnt/seed-1101/snow/severity-1
+Completed without-tnt/seed-1101/snow/severity-1 | 50,000 images | 70.13% accuracy | 243.1 s
+Starting with-tnt/seed-1101/snow/severity-1
+Completed with-tnt/seed-1101/snow/severity-1 | 50,000 images | 73.84% accuracy | 984.9 s
+Starting without-tnt/seed-1101/frost/severity-1
+Completed without-tnt/seed-1101/frost/severity-1 | 50,000 images | 72.33% accuracy | 242.9 s
+Starting with-tnt/seed-1101/frost/severity-1
+Completed with-tnt/seed-1101/frost/severity-1 | 50,000 images | 75.22% accuracy | 1001.3 s
+Starting without-tnt/seed-1101/fog/severity-2
+Completed without-tnt/seed-1101/fog/severity-2 | 50,000 images | 65.27% accuracy | 248.0 s
+Starting with-tnt/seed-1101/fog/severity-2
+Completed with-tnt/seed-1101/fog/severity-2 | 50,000 images | 72.79% accuracy | 981.6 s
+Starting without-tnt/seed-1101/brightness/severity-2
+Completed without-tnt/seed-1101/brightness/severity-2 | 50,000 images | 78.40% accuracy | 242.9 s
+Starting with-tnt/seed-1101/brightness/severity-2
+Completed with-tnt/seed-1101/brightness/severity-2 | 50,000 images | 80.12% accuracy | 987.8 s
+Starting without-tnt/seed-1101/snow/severity-2
+Completed without-tnt/seed-1101/snow/severity-2 | 50,000 images | 55.06% accuracy | 242.8 s
+Starting with-tnt/seed-1101/snow/severity-2
+Completed with-tnt/seed-1101/snow/severity-2 | 50,000 images | 63.82% accuracy | 984.4 s
+Starting without-tnt/seed-1101/frost/severity-2
+Completed without-tnt/seed-1101/frost/severity-2 | 50,000 images | 61.11% accuracy | 240.4 s
+Starting with-tnt/seed-1101/frost/severity-2
+Completed with-tnt/seed-1101/frost/severity-2 | 50,000 images | 67.38% accuracy | 990.2 s
+Starting without-tnt/seed-1101/fog/severity-3
+Completed without-tnt/seed-1101/fog/severity-3 | 50,000 images | 58.05% accuracy | 246.5 s
+Starting with-tnt/seed-1101/fog/severity-3
+Completed with-tnt/seed-1101/fog/severity-3 | 50,000 images | 68.91% accuracy | 1001.9 s
+Starting without-tnt/seed-1101/brightness/severity-3
+Completed without-tnt/seed-1101/brightness/severity-3 | 50,000 images | 76.35% accuracy | 245.0 s
+Starting with-tnt/seed-1101/brightness/severity-3
+Completed with-tnt/seed-1101/brightness/severity-3 | 50,000 images | 78.69% accuracy | 1003.1 s
+Starting without-tnt/seed-1101/snow/severity-3
+Completed without-tnt/seed-1101/snow/severity-3 | 50,000 images | 56.50% accuracy | 246.7 s
+Starting with-tnt/seed-1101/snow/severity-3
+Completed with-tnt/seed-1101/snow/severity-3 | 50,000 images | 57.82% accuracy | 1027.9 s
+Starting without-tnt/seed-1101/frost/severity-3
+Completed without-tnt/seed-1101/frost/severity-3 | 50,000 images | 51.27% accuracy | 251.4 s
+Starting with-tnt/seed-1101/frost/severity-3
+Completed with-tnt/seed-1101/frost/severity-3 | 50,000 images | 60.24% accuracy | 999.6 s
+Starting without-tnt/seed-1101/fog/severity-4
+Completed without-tnt/seed-1101/fog/severity-4 | 50,000 images | 53.01% accuracy | 242.2 s
+Starting with-tnt/seed-1101/fog/severity-4
+Completed with-tnt/seed-1101/fog/severity-4 | 50,000 images | 66.16% accuracy | 994.7 s
+Starting without-tnt/seed-1101/brightness/severity-4
+Completed without-tnt/seed-1101/brightness/severity-4 | 50,000 images | 73.18% accuracy | 244.5 s
+Starting with-tnt/seed-1101/brightness/severity-4
+Completed with-tnt/seed-1101/brightness/severity-4 | 50,000 images | 76.60% accuracy | 990.4 s
+Starting without-tnt/seed-1101/snow/severity-4
+Completed without-tnt/seed-1101/snow/severity-4 | 50,000 images | 45.35% accuracy | 248.6 s
+Starting with-tnt/seed-1101/snow/severity-4
+Completed with-tnt/seed-1101/snow/severity-4 | 50,000 images | 20.77% accuracy | 1011.2 s
+Starting without-tnt/seed-1101/frost/severity-4
+Completed without-tnt/seed-1101/frost/severity-4 | 50,000 images | 49.52% accuracy | 245.8 s
+Starting with-tnt/seed-1101/frost/severity-4
+Completed with-tnt/seed-1101/frost/severity-4 | 50,000 images | 58.99% accuracy | 1001.3 s
+Starting without-tnt/seed-1101/fog/severity-5
+Completed without-tnt/seed-1101/fog/severity-5 | 50,000 images | 37.33% accuracy | 251.9 s
+Starting with-tnt/seed-1101/fog/severity-5
+Completed with-tnt/seed-1101/fog/severity-5 | 50,000 images | 57.03% accuracy | 1039.7 s
+Starting without-tnt/seed-1101/brightness/severity-5
+Completed without-tnt/seed-1101/brightness/severity-5 | 50,000 images | 68.49% accuracy | 250.8 s
+Starting with-tnt/seed-1101/brightness/severity-5
+Completed with-tnt/seed-1101/brightness/severity-5 | 50,000 images | 73.75% accuracy | 1011.9 s
+Starting without-tnt/seed-1101/snow/severity-5
+Completed without-tnt/seed-1101/snow/severity-5 | 50,000 images | 38.87% accuracy | 247.6 s
+Starting with-tnt/seed-1101/snow/severity-5
+Completed with-tnt/seed-1101/snow/severity-5 | 50,000 images | 34.40% accuracy | 1012.8 s
+Starting without-tnt/seed-1101/frost/severity-5
+Completed without-tnt/seed-1101/frost/severity-5 | 50,000 images | 42.51% accuracy | 247.9 s
+Starting with-tnt/seed-1101/frost/severity-5
+Completed with-tnt/seed-1101/frost/severity-5 | 50,000 images | 53.23% accuracy | 989.9 s
+Completed grid in /Users/isharghura/code/tnt/tnt-pytorch/outputs/ishar-experiments
+Matplotlib is building the font cache; this may take a moment.
+Wrote verified results to /Users/isharghura/code/tnt/tnt-pytorch/outputs/ishar-experiments/report

@@ -1,0 +1,371 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage{amsmath}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage[font={small,it},labelfont={it},labelsep=period,skip=5pt]{caption}
+\usepackage{titlesec}
+\usepackage{xcolor}
+\usepackage{pgfplots,pgfplotstable}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+\urlstyle{same}
+
+% Figures and Table 1 read the CSV tables written by tnt report.
+\newcommand{\tnttables}{../../experiments}
+\newcommand{\tntdiagrams}{../diagrams}
+\input{\tntdiagrams/style}
+
+\titleformat{\section}{\large\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{12pt plus 3pt minus 2pt}{5pt plus 1pt}
+\titlespacing*{\subsection}{0pt}{8pt plus 2pt minus 2pt}{3pt plus 1pt}
+\setlist[itemize]{leftmargin=1.4em, itemsep=1pt, topsep=3pt}
+\setlength{\textfloatsep}{12pt plus 2pt minus 3pt}
+\setlength{\floatsep}{10pt plus 2pt minus 2pt}
+\renewcommand{\figurename}{Figure}
+
+\newcommand{\pp}{percentage points}
+
+\begin{document}
+
+\begin{titlepage}
+  \centering
+  \vspace*{\stretch{1.1}}
+  \rule{\linewidth}{0.8pt}\par
+  \vspace{1.4em}
+  {\fontsize{24}{30}\selectfont\bfseries Learning at Test Time, Not Train Time\par}
+  \vspace{0.9em}
+  {\Large Entropy Minimization Across Normalization Architectures\\[0.25em]
+    under Weather Corruption\par}
+  \vspace{1.3em}
+  \rule{\linewidth}{0.8pt}\par
+  \vspace{\stretch{0.8}}
+  {\large By:\par}
+  \vspace{0.6em}
+  {\Large Ishar Ghura\\[0.35em] Tarek Ibrahim\\[0.35em] Ashwin Srirankan\par}
+  \vspace{\stretch{0.6}}
+  {\Large COMP 4102: Computer Vision Final Project\par}
+  \vspace{\stretch{1.4}}
+  {\large Carleton University\\[0.3em]
+    School of Computer Science\\[0.3em]
+    Ottawa, Ontario, K1S 5B6\par}
+  \vspace{2em}
+  {\large November 26, 2026\par}
+  \vspace*{\stretch{0.5}}
+\end{titlepage}
+
+\setcounter{page}{1}
+
+\section{Problem and Motivation}
+
+A classifier trained on one data distribution, the \emph{source}, often loses accuracy when it is
+deployed on a different distribution, the \emph{target}. Weather is a common cause of such shift for
+vision systems that operate outdoors, as in robotics and driving: fog lowers contrast, snow and frost
+occlude parts of the scene, and brightness changes with daylight. These systems cannot control their
+environment, and once deployed they usually have neither labelled target images nor the means to
+retrain on the source data. ImageNet-C~\cite{hendrycks2019benchmarking} measures the effect of such
+shifts by applying synthetic corruptions, including these four weather types, to the ImageNet
+validation images.
+
+\emph{Fully test-time adaptation} addresses this setting: the model adapts during inference using
+only its own parameters and the unlabelled target images it receives~\cite{wang2021tent}. Test
+entropy minimization (TENT)~\cite{wang2021tent} is a widely used method for this setting. For each
+incoming batch, TENT updates only the scale and shift parameters of the model's normalization layers
+so as to reduce the entropy of its predictions. On ImageNet-C, Wang et al.\ evaluated TENT on
+ResNet-50~\cite{he2016deep}, a convolutional network with batch normalization~\cite{ioffe2015batch};
+their experiments on other architectures used the smaller CIFAR-100-C benchmark. Vision architectures
+have since diversified, and several normalize features differently. Vision
+transformers~\cite{dosovitskiy2021image} and recent convolutional
+networks~\cite{liu2022convnet,woo2023convnext} use layer normalization~\cite{ba2016layer}, which
+computes its statistics within each example rather than across a batch.
+
+This project asks whether TENT improves top-1 accuracy under weather corruption for ImageNet
+classifiers that differ in architecture and normalization, and, where it does not, how adaptation
+fails. We evaluate four models, ResNet-50, LeViT-256~\cite{graham2021levit},
+ViT-B/16~\cite{dosovitskiy2021image}, and ConvNeXt V2-Huge~\cite{woo2023convnext}, on all 20 weather
+conditions of ImageNet-C with and without TENT, and we follow accuracy and entropy batch by batch
+along the most severe conditions.
+
+\section{Method}
+
+\subsection{Normalization Layers}
+
+Batch and layer normalization transform a feature $x$ in the same way,
+\begin{equation}
+  y = \gamma\, \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}} + \beta ,
+  \label{eq:norm}
+\end{equation}
+where $\mu$ and $\sigma^2$ are a mean and a variance, $\epsilon$ is a small constant, and $\gamma$
+and $\beta$ are learned per-channel scale and shift parameters, the \emph{affine parameters}. The two
+differ in the values over which $\mu$ and $\sigma^2$ are computed. Batch normalization
+(BatchNorm)~\cite{ioffe2015batch} computes them for each channel across the images of a batch. During
+training it also accumulates running averages of these statistics, and the trained model uses these
+stored source statistics at test time. Layer normalization (LayerNorm)~\cite{ba2016layer} computes
+them across the features of each image separately. Its output for one image therefore does not depend
+on the other images in the batch, and it stores no statistics.
+
+\subsection{Test Entropy Minimization}
+
+For a batch of $B$ target images, the model's softmax output gives class probabilities $p^{(i)}$ over
+$C = 1{,}000$ classes for each image $i$. TENT minimizes the mean Shannon
+entropy~\cite{shannon1948mathematical} of these predictions,
+\begin{equation}
+  \mathcal{L} = \frac{1}{B} \sum_{i=1}^{B} H\big(p^{(i)}\big),
+  \qquad
+  H(p) = -\sum_{c=1}^{C} p_c \log p_c .
+  \label{eq:entropy}
+\end{equation}
+Entropy measures how uncertain a prediction is, in nats, and requires no labels. We use the terms
+predictive entropy and entropy interchangeably for $H$. Only the affine parameters $\gamma$ and
+$\beta$ of Equation~\ref{eq:norm} are updated; all other weights stay fixed. For a single image,
+entropy is minimized trivially by placing all probability on one class; TENT avoids this solution by
+sharing the updated parameters across the batch~\cite{wang2021tent}.
+
+Adaptation is online, and each batch is seen once. The model predicts the batch, the predictions are
+recorded, and one gradient step on $\mathcal{L}$ then updates $\gamma$ and $\beta$, so each update
+affects only the batches that follow. Labels are used only to score the recorded predictions, by
+top-1 accuracy and cross-entropy loss, and never for adaptation. Each evaluation stream starts from
+the source parameters.
+
+Wang et al.\ describe TENT as adapting normalization layers in general, but their implementation
+adapts only BatchNorm. We apply it to every BatchNorm and LayerNorm layer, and its effect differs
+between the two. In a BatchNorm layer, the stored source statistics are discarded and each batch is
+normalized with its own statistics, as in test-time
+normalization~\cite{schneider2020improving,nado2020evaluating}; $\gamma$ and $\beta$ are then
+optimized on top of this. A LayerNorm layer has no stored statistics, so adaptation changes only
+$\gamma$ and $\beta$. No other layers are adapted, including the global response normalization
+layers of ConvNeXt V2~\cite{woo2023convnext}.
+
+\section{Implementation and Data}
+
+\subsection{Data}
+
+ImageNet-C~\cite{hendrycks2019benchmarking} consists of corrupted copies of the 50,000-image
+ImageNet validation set~\cite{deng2009imagenet}, which covers 1,000 classes with 50 images each. It
+applies 15 corruption types from four categories (noise, blur, weather, and digital), each at five
+severity levels, and distributes the results as $224 \times 224$ JPEG images. We use the weather
+category, which contains four corruption types: \emph{fog} lowers contrast with a fractal haze
+generated by the diamond-square algorithm; \emph{brightness} raises the brightness of the image, as
+under strong daylight; \emph{snow} overlays synthetic snowflakes that occlude the scene; and
+\emph{frost} overlays images of ice crystals, as on a frozen lens or window. Each combination of
+corruption type and severity is one \emph{condition}, which gives 20 conditions of 50,000 labelled
+images each.
+
+Each condition is presented to a model as a \emph{stream}: the 50,000 images arrive in a random order
+in 782 batches of 64 images, of which the last holds 16. We draw three orders from fixed seeds (46,
+67, and 1101) and present the same orders to each model with and without TENT. With 20 conditions,
+three orders, and two methods, each model processes 120 streams, or six million images. Results are
+averaged over the three orders unless stated otherwise.
+
+\subsection{Models}
+
+The four models were chosen to vary the type and placement of normalization
+(Table~\ref{tab:models}). ResNet-50~\cite{he2016deep} is the convolutional network on which TENT was
+evaluated on ImageNet-C; it applies BatchNorm after every convolution. LeViT-256~\cite{graham2021levit}
+combines convolutions with attention~\cite{vaswani2017attention} and applies BatchNorm after every
+convolution and linear projection, including those inside its attention blocks, so it tests
+BatchNorm adaptation in a transformer-style architecture. ViT-B/16~\cite{dosovitskiy2021image} splits
+an image into $16 \times 16$ patches and processes them with a transformer encoder that applies
+LayerNorm before every attention and multilayer-perceptron block. ConvNeXt
+V2-Huge~\cite{woo2023convnext} is a convolutional network whose design follows that of vision
+transformers~\cite{liu2022convnet}, including LayerNorm in place of BatchNorm. All four are ImageNet
+classifiers loaded from the timm library~\cite{wightman2019timm}.
+
+\begin{table}[t]
+  \centering
+  \caption{The four models. Adapted layers are the normalization layers whose affine parameters TENT
+    updates; input is the side length of the square input in pixels.}
+  \label{tab:models}
+  \small
+  \setlength{\tabcolsep}{4.5pt}
+  \input{\tntdiagrams/models}
+\end{table}
+
+The models receive the $224 \times 224$ ImageNet-C images unchanged, except ConvNeXt V2-Huge, for
+which the images are upsampled to its native $384 \times 384$ resolution by bicubic interpolation.
+Each model normalizes pixel values with the channel means and standard deviations of its
+pretraining.
+
+\subsection{Implementation}
+
+The evaluation is implemented in PyTorch~\cite{paszke2019pytorch} and runs on Cloud TPU v4 through
+TorchTPU~\cite{basile2026torchtpu}, with one TPU chip per run. TENT uses the batch size and learning
+rate of the ImageNet configuration of Wang et al.~\cite{wang2021tent}, 64 and $2.5 \times 10^{-4}$,
+with one update per batch and no further tuning. For every batch we record the top-1 accuracy, mean
+entropy, and mean cross-entropy loss of the predictions, together with the time the batch takes on
+the device. This time covers the forward pass and, for TENT, the backward pass and parameter update;
+it excludes loading, decoding, and transferring the images. Time per image is the total over all
+batches divided by the number of images.
+
+\section{Experiments and Results}
+
+\subsection{Entropy and Loss Before Adaptation}
+
+TENT minimizes entropy because the labels needed to compute the cross-entropy loss are unavailable
+at test time. We therefore first measure how closely the two quantities agree for the unadapted
+models. Figure~\ref{fig:entropy-loss} plots mean predictive entropy against mean cross-entropy loss
+for the 20 conditions. All four models show a strong positive correlation, with Pearson coefficients
+of 0.983 for ResNet-50, 0.987 for LeViT-256, 0.995 for ViT-B/16, and 0.916 for ConvNeXt V2-Huge.
+The relation is not exact for every pair of conditions. For ConvNeXt V2-Huge,
+severity-3 fog and frost have nearly identical mean entropies of 1.44 and 1.45 nats, yet mean
+cross-entropy loss is higher on frost, at 1.02 nats compared with 0.78 nats on fog.
+
+\begin{figure}[t]
+  \centering
+  \input{\tntdiagrams/entropy_loss}
+  \caption{Predictive entropy and cross-entropy loss of the unadapted models. Each point is one
+    condition, averaged over three image orders; Pearson's $r$ is computed over the 20 points.}
+  \label{fig:entropy-loss}
+\end{figure}
+
+These correlations hold across conditions before adaptation; they do not show that lowering entropy
+during adaptation lowers the loss, which Section~\ref{sec:streams} examines.
+
+\subsection{Accuracy With and Without TENT}
+\label{sec:accuracy}
+
+\begin{figure}[t]
+  \centering
+  \input{\tntdiagrams/accuracy_delta}
+  \caption{Change in top-1 accuracy with TENT, in percentage points, for every model, corruption, and
+    severity, averaged over three image orders. The colour scale spans $\pm 60$ points.}
+  \label{fig:accuracy-delta}
+\end{figure}
+
+Figure~\ref{fig:accuracy-delta} shows the change in top-1 accuracy, in percentage points (pp), for
+every condition, and Table~\ref{tab:cost} gives the mean over all 20 conditions. ResNet-50 and
+ConvNeXt V2-Huge improve under all 20 conditions, with mean gains of 14.79 and 4.37 pp. ViT-B/16
+improves on fog, brightness, and frost at all five severities, with its largest gain of 20.0 pp on
+severity-5 fog, but loses accuracy on snow at severities 3 to 5 (Figure~\ref{fig:accuracy-delta}c);
+its mean gain is 3.56 pp. LeViT-256 is the only model whose mean accuracy decreases, by 6.13 pp, and
+it improves in only 11 of the 20 conditions. Fog is its weakest corruption: it loses accuracy at
+every fog severity, between 3.7 pp at severity 1 and 56.4 pp at severity 4
+(Figure~\ref{fig:accuracy-delta}a). On snow, it gains 2.6, 7.5, 5.1, and 5.0 pp at severities 1 to 4
+and loses 21.8 pp at severity 5. On brightness, it loses at most 0.9 pp at severities 1 to 3 and gains 0.5 and
+1.4 pp at severities 4 and 5 (Figure~\ref{fig:accuracy-delta}b). On
+frost, it gains at every severity, from 1.8 pp at severity 1 to 9.0 pp at severity 5. Frost is the
+only corruption on which all four models improve at every severity.
+
+The result for ResNet-50 is consistent with the original evaluation of TENT~\cite{wang2021tent}.
+ConvNeXt V2-Huge, whose LayerNorm layers do not use batch statistics, also improves in every
+condition. LeViT-256 uses BatchNorm like ResNet-50, yet it improves in only about half of the
+conditions and loses heavily on fog and on severity-5 snow. The type of normalization alone
+therefore does not predict whether TENT improves accuracy.
+
+\subsection{Accuracy and Entropy Along the Severity-5 Streams}
+\label{sec:streams}
+
+To see how adaptation evolves within a stream, we follow accuracy and entropy along the
+50,000-image streams of the four severity-5 conditions
+(Figures~\ref{fig:accuracy-streams} and~\ref{fig:entropy-streams}), for each image order separately.
+In all twelve streams of each model, ResNet-50 and ConvNeXt V2-Huge have higher accuracy with TENT
+than without it over the full stream, and end with higher accuracy and lower entropy over the final
+16 batches (976 images).
+
+\begin{figure}[t]
+  \centering
+  \input{\tntdiagrams/accuracy_streams}
+  \caption{Top-1 accuracy along the severity-5 streams; models are in rows and corruptions in
+    columns. Each point is the image-weighted mean of eight consecutive batches (512 images), plotted
+    at the number of images processed before them. Thin lines show each image order; thick lines
+    average the three.}
+  \label{fig:accuracy-streams}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \input{\tntdiagrams/entropy_streams}
+  \caption{Predictive entropy along the severity-5 streams. Layout, windows, and averaging follow
+    Figure~\ref{fig:accuracy-streams}.}
+  \label{fig:entropy-streams}
+\end{figure}
+
+LeViT-256 fails differently on fog and on snow. On fog, all three orders begin slightly above the
+unadapted model and then collapse: two orders fall below half of the unadapted accuracy within about
+1,000 images and the third within about 2,500. Over the final 976 images, accuracy with TENT is at
+most 0.4\%, against 45.6--48.5\% without it. On snow,
+two orders collapse, one near 4,100 images and one near 8,700, and end at 0.0\% over the final 976
+images. The third order does not collapse and ends at 43.9\% with TENT against 36.5\% without it. In
+every collapse, entropy rises abruptly at the point where accuracy drops
+(Figure~\ref{fig:entropy-streams}) and stays above that of the unadapted model for the rest of the
+stream, although minimizing entropy is TENT's objective. On frost, LeViT-256 is more accurate with TENT
+throughout the stream in all three orders, yet its entropy with TENT starts about 0.9 nats above that
+of the unadapted model and falls below it only after about 38,000 images.
+
+ViT-B/16 collapses in the opposite direction. On severity-5 snow, accuracy with TENT declines
+gradually in all three orders, falling below half of the unadapted accuracy between 15,000 and 28,000
+images, and ends at 0.1--0.5\% over the final 976 images, while entropy falls to 0.01 nats. The model
+becomes almost certain of predictions that are almost all wrong. On severity-5 frost, TENT raises
+accuracy by 8.7 pp over the full stream, yet one order collapses in the same way late in the stream:
+its accuracy falls below half of the unadapted accuracy at about 45,000 images and reaches 1.2\% over
+the final 976 images, with entropy 0.03 nats. The other two orders end at 53.3\% and 56.1\%, against
+41.0\% and 42.0\% without TENT. The late drop in the averaged frost curve of
+Figure~\ref{fig:accuracy-streams} comes from this single order.
+
+\subsection{Adaptation Cost}
+
+\begin{table}[t]
+  \centering
+  \caption{Adaptation cost and accuracy. Times are per-image means on one TPU v4 chip; ratio is TENT
+    time over source time. Accuracies are means over all 20 conditions and three image orders.}
+  \label{tab:cost}
+  \small
+  \setlength{\tabcolsep}{4.5pt}
+  \input{\tntdiagrams/adaptation_cost}
+\end{table}
+
+TENT updates less than 0.4\% of each model's parameters, and increases the time per image by a factor
+of 1.81 to 2.59 (Table~\ref{tab:cost}). LeViT-256 has the smallest increase and ConvNeXt V2-Huge the
+largest, although LeViT-256 updates the largest share of its parameters (0.387\%) and ConvNeXt V2-Huge
+the smallest (0.017\%), so the adapted share does not determine the cost. Each TENT update requires
+a backward pass through the network to obtain gradients for the normalization parameters, which helps
+explain the added time even when few parameters change.
+
+\section{Analysis and Discussion}
+
+Where TENT fails, the two models fail in different ways. ViT-B/16 on snow, and in one order on frost, becomes
+more confident as it becomes less accurate, until its entropy is close to zero and its accuracy close
+to zero. Entropy minimization succeeds as an optimization in these streams while classification
+fails, which shows that lower entropy does not imply higher accuracy once the model is adapting.
+LeViT-256 on fog and snow fails with rising entropy, so in these streams the updates do not reduce
+the quantity they minimize. Our measurements show when and how both failures develop, but not their mechanism
+inside the network.
+
+Both failures depend on the order in which the images arrive. On severity-5 snow, the same images
+and the same model produce two collapses and one stream that ends above the unadapted model; on
+severity-5 frost, ViT-B/16 collapses in one order out of three. Under online adaptation, the outcome
+of a stream is therefore a property of the sequence and not only of the condition, and an average
+over orders can hide collapses in individual runs. Three orders show that this variation exists but
+are too few to estimate how often collapse occurs.
+
+The study has further limitations. The learning rate and batch size were taken from the ResNet-50
+configuration of Wang et al.\ and were not tuned for the other architectures; since the learning rate
+sets the size of each update, a different value might prevent or delay some collapses, which our
+experiments cannot establish. LeViT-256 adapts the largest share of its parameters, and whether this
+contributes to its failures would require further experiments. The stream analysis covers only
+severity 5, so it does not explain losses at lower severities, such as LeViT-256's loss of 19.6 pp on
+severity-2 fog. Finally, ImageNet-C weather is synthetic and may not reproduce the weather that
+deployed systems encounter.
+
+\section{Conclusion}
+
+We evaluated TENT on four ImageNet classifiers under the 20 weather conditions of ImageNet-C. TENT
+improved ResNet-50 and ConvNeXt V2-Huge in every condition, improved ViT-B/16 on average while
+lowering its accuracy on snow at severities 3 to 5, and lowered the mean accuracy of LeViT-256.
+Because LeViT-256 uses the same BatchNorm as ResNet-50, the type of normalization does not by itself
+predict the outcome. Along the severity-5 streams, adaptation failed in two ways, with entropy falling
+toward zero for ViT-B/16 and rising for LeViT-256 as accuracy collapsed, and in both cases the outcome
+depended on the order of the images. Entropy and cross-entropy loss are strongly correlated across
+conditions before adaptation, but lower entropy does not always lead to higher accuracy once TENT
+begins updating the model.
+
+\clearpage
+\bibliographystyle{ieeetr}
+\bibliography{refs}
+
+\end{document}
