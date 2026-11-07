@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+.cache/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Data, weights, run artifacts
+*.safetensors
+*.pt
+*.pth
+*.npy
+*.npz
+*.pkl
+/data/*
+!/data/README.md
+!/data/download.sh
+/data-cache
+/weights/*
+!/weights/README.md
+/runs/*
+*-experiments/*
+/latext/*
+graphify-out/
+
+# Editors
+.idea/
+.vscode/
+.envrc
+.DS_Store
+*.swp
+.ipynb_checkpoints
