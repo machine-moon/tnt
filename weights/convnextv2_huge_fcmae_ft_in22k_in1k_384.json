@@ -1,0 +1,12 @@
+{
+  "name": "convnextv2_huge.fcmae_ft_in22k_in1k_384",
+  "source": "timm",
+  "weights": "DEFAULT",
+  "num_classes": 1000,
+  "parameters": 660289640,
+  "input_size": 384,
+  "sha256": "a369c129c37420d25491b042a95146b5f864a897833d8761e87abdaa50ad90a9",
+  "bytes": 2641197848,
+  "torch": "2.6.0+cu124",
+  "created_utc": "2026-11-21T23:40:28.617034+00:00"
+}

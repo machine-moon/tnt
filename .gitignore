@@ -1,0 +1,50 @@
+# General
+
+*.pyc
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.cache/
+build/
+dist/
+*.egg-info/
+
+# Data, weights, runs
+
+*.pkl
+*.npy
+*.npz
+*.pth
+*.pt
+*.safetensors
+/data/*
+!/data/README.md
+/weights/*
+!/weights/README.md
+!/weights/*.json
+/runs/*
+!/runs/README.md
+!/runs/tarek/
+/outputs/
+/ckpt/
+
+# Editors
+
+.ipynb_checkpoints
+.envrc
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Prepacked evaluation cache
+/data-cache
+
+# LaTeX build artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+/latext/**/*.pdf

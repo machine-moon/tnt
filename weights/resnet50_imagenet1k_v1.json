@@ -1,0 +1,12 @@
+{
+  "name": "resnet50",
+  "source": "torchvision",
+  "weights": "IMAGENET1K_V1",
+  "num_classes": 1000,
+  "parameters": 25557032,
+  "input_size": 224,
+  "sha256": "5d061a3c593d795bfe682d9b152bafbcf550579873492def3515b46db1189888",
+  "bytes": 102469840,
+  "torch": "2.6.0+cu124",
+  "created_utc": "2026-11-14T20:37:43.747136+00:00"
+}

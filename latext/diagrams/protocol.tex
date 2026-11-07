@@ -1,0 +1,43 @@
+% TPU execution pipeline for the tarek-experiments sweep.
+% Include with \usetikzlibrary{positioning,arrows.meta}.
+\begin{tikzpicture}[
+  node distance=4.5mm,
+  stage/.style={draw, rounded corners=3pt, align=center, font=\small,
+                minimum height=9mm, text width=13.2cm, inner sep=3pt},
+  sched/.style={stage, fill=blue!6, draw=blue!55!black},
+  chip/.style={stage, fill=black!4, draw=black!55},
+  run/.style={stage, fill=orange!9, draw=orange!70!black},
+  trace/.style={stage, fill=green!8, draw=green!45!black},
+  deliver/.style={stage, fill=black!4, draw=black!55},
+  arrow/.style={-{Latex[length=2mm]}, thick},
+]
+  \node[sched] (scheduler) {\textbf{Host scheduler} (one per TPU VM).
+    Dispatches the 120 single-cell jobs
+    (2 methods $\times$ 3 seeds $\times$ 4 corruptions $\times$ 5 severities);
+    refuses work below 10 GiB free disk.};
+
+  \node[chip, below=of scheduler] (chips) {\textbf{One process per chip.}
+    \texttt{TPU\_VISIBLE\_DEVICES} binds each job to a single chip of the
+    TPU v4-32 (4 hosts $\times$ 4 chips = 16 concurrent jobs);
+    TorchTPU 0.3.0, DeferAndFuse eager, bf16 medium precision, tier-2 compile cache.};
+
+  \node[run, below=of chips] (cell) {\textbf{Single-cell job.} Full 5{,}000-image
+    (corruption, severity) cell, seeded shuffle order (46/67/1101), batch size 64,
+    Adam LR $2.5\times10^{-4}$, one TENT update per batch;
+    source jobs disable all updates.};
+
+  \node[trace, below=of cell] (traces) {\textbf{Trace CSVs.} With-tnt:
+    \texttt{Trace.csv} per batch (step, acc, entropy, loss, unix time);
+    Without-tnt: summary \texttt{Trace.csv} + per-batch
+    \texttt{batches.csv}. Entropy = Shannon entropy of the softmax over
+    final logits; nothing raw is stored.};
+
+  \node[deliver, below=of traces] (deliverable) {\textbf{tarek-experiments deliverable.}
+    120 verified cells; \texttt{scripts/tarek\_report.py} regenerates
+    \texttt{runs/tarek/tables} (tables, macros, figure CSVs) consumed by this report.};
+
+  \draw[arrow] (scheduler) -- (chips);
+  \draw[arrow] (chips) -- (cell);
+  \draw[arrow] (cell) -- (traces);
+  \draw[arrow] (traces) -- (deliverable);
+\end{tikzpicture}

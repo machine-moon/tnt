@@ -1,0 +1,38 @@
+# ConvNeXtV2-Huge on ImageNet-C weather: TPU v4 study (tarek-experiments).
+# BS=64 and Adam LR=2.5e-4 follow the original TENT paper; full 50,000-image cells.
+data:
+  root: ~/imagenet-c # TPU hosts; overridden per job via --data-root
+  corruptions: [snow, frost, fog, brightness]
+  severities: [1, 2, 3, 4, 5]
+  num_examples: null # the entire 50,000-image (corruption, severity) cell
+  order: shuffle # imagefolder is class-sorted; sequential batches would be single-class
+  batch_size: 64
+  num_workers: 4
+  normalize: null
+  drop_last: false
+model:
+  source: timm
+  name: convnextv2_huge.fcmae_ft_in22k_in1k_384
+  pretrained: false
+  weights: null
+  num_classes: 1000
+  checkpoint: weights/convnextv2_huge_fcmae_ft_in22k_in1k_384.safetensors
+  input_size: 384
+adapt:
+  method: tent # per-job override via --method
+  steps: 1
+  episodic: false
+  optimizer: adam
+  lr: 0.00025
+  beta1: 0.9
+  beta2: 0.999
+  momentum: 0.9
+  weight_decay: 0.0
+  epochs: 1
+  gradient_checkpoint: true # identical gradients, fits fwd+bwd in one 32 GiB chip
+runtime:
+  device: tpu # jobs run with plain "tpu"; one chip pinned per process via TPU_VISIBLE_DEVICES
+  seed: 46 # per-job override via --seed
+  deterministic: true
+  amp: false # TorchTPU runs its own bf16 "medium" precision mode
+  output_dir: runs/tpu/jobs

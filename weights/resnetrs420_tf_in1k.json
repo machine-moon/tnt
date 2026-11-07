@@ -1,0 +1,12 @@
+{
+  "name": "resnetrs420.tf_in1k",
+  "source": "timm",
+  "weights": "DEFAULT",
+  "num_classes": 1000,
+  "parameters": 191891656,
+  "input_size": 320,
+  "sha256": "ec261488011b30c5916de7c84e38ae3a0c227762ac7b01d33024d834c614665f",
+  "bytes": 769341000,
+  "torch": "2.6.0+cu124",
+  "created_utc": "2026-11-15T05:50:25.839440+00:00"
+}

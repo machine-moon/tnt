@@ -1,0 +1,32 @@
+data:
+  root: data
+  corruptions: [snow, frost, fog, brightness]
+  severities: [1, 2, 3, 4, 5]
+  num_examples: 1000
+  order: shuffle
+  batch_size: 16
+  num_workers: 0
+  normalize: null
+  drop_last: false
+model:
+  source: torchvision
+  name: resnet50
+  pretrained: false
+  weights: null
+  num_classes: 1000
+  checkpoint: weights/resnet50_imagenet1k_v1.safetensors
+adapt:
+  method: tent
+  steps: 1
+  episodic: false
+  optimizer: sgd
+  lr: 0.00025
+  momentum: 0.9
+  weight_decay: 0.0
+  epochs: 1
+runtime:
+  device: cuda
+  seed: 46
+  deterministic: true
+  amp: false
+  output_dir: runs

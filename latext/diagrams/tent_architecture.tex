@@ -1,0 +1,32 @@
+% TENT computation graph on ConvNeXtV2-Huge. Include with
+% \usetikzlibrary{positioning,arrows.meta,fit,backgrounds}.
+\begin{tikzpicture}[
+  node distance=7mm and 9mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=10mm,
+              font=\small, fill=white, inner sep=3pt},
+  data/.style={draw, rounded corners=2pt, align=center, minimum height=10mm,
+               font=\small, fill=black!4, inner sep=3pt},
+  loss/.style={draw, rounded corners=2pt, align=center, minimum height=10mm,
+               font=\small, fill=red!7, draw=red!65!black, inner sep=3pt},
+  adapt/.style={draw, rounded corners=2pt, align=center, minimum height=10mm,
+                font=\small, fill=orange!10, draw=orange!75!black, inner sep=3pt},
+  arrow/.style={-{Latex[length=2mm]}, thick},
+  dasharrow/.style={-{Latex[length=2mm]}, thick, dashed, red!70!black},
+]
+  \node[data] (input) {Input $\mathbf{x}$\\\scriptsize corrupted image $384\times384$};
+  \node[box, right=of input] (backbone) {Backbone $f_\theta$\\\scriptsize ConvNeXtV2-Huge, 660.3M\\\scriptsize LayerNorm affine $\gamma,\beta$};
+  \node[box, right=of backbone] (logits) {Logits $\mathbf{z}$};
+  \node[box, right=of logits] (probs) {Softmax\\$\mathbf{p}=\mathrm{softmax}(\mathbf{z})$};
+  \node[loss, below=of probs] (entropy) {Entropy\\$H(\mathbf{p})=-\sum_c p_c\log p_c$};
+  \node[adapt, below=of backbone] (update) {Adam update\\\scriptsize only LayerNorm $\gamma,\beta$\\\scriptsize 110{,}528 params};
+
+  \draw[arrow] (input) -- (backbone);
+  \draw[arrow] (backbone) -- (logits);
+  \draw[arrow] (logits) -- (probs);
+  \draw[arrow] (probs) -- (entropy);
+  \draw[dasharrow] (entropy) -- node[below, font=\scriptsize, text=red!70!black]{$\nabla_{\gamma,\beta}H$} (update);
+  \draw[dasharrow] (update) -- node[right, font=\scriptsize, text=red!70!black]{online, one step} (backbone);
+
+  \node[font=\scriptsize, text=black!65, below=of entropy, align=center]
+    {Without-tnt: no update \quad\textbar\quad With-tnt: update $\gamma,\beta$ only};
+\end{tikzpicture}

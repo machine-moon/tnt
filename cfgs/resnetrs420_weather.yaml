@@ -1,0 +1,33 @@
+data:
+  root: data
+  corruptions: [snow, frost, fog, brightness]
+  severities: [1, 2, 3, 4, 5]
+  num_examples: 1000
+  order: shuffle
+  batch_size: 8
+  num_workers: 0
+  normalize: null
+  drop_last: false
+model:
+  source: timm
+  name: resnetrs420.tf_in1k
+  pretrained: false
+  weights: null
+  num_classes: 1000
+  checkpoint: weights/resnetrs420_tf_in1k.safetensors
+  input_size: 224
+adapt:
+  method: tent
+  steps: 1
+  episodic: false
+  optimizer: sgd
+  lr: 0.004
+  momentum: 0.9
+  weight_decay: 0.0
+  epochs: 1
+runtime:
+  device: cuda
+  seed: 46
+  deterministic: true
+  amp: false
+  output_dir: runs

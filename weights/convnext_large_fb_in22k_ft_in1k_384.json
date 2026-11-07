@@ -1,0 +1,12 @@
+{
+  "name": "convnext_large.fb_in22k_ft_in1k_384",
+  "source": "timm",
+  "weights": "DEFAULT",
+  "num_classes": 1000,
+  "parameters": 197767336,
+  "input_size": 384,
+  "sha256": "d2d9196af67de8731710f67cfe0f6edcb4ce47986c29af3544d24f327e167b43",
+  "bytes": 791103952,
+  "torch": "2.6.0+cu124",
+  "created_utc": "2026-11-15T05:49:25.978288+00:00"
+}
