@@ -1,0 +1,25 @@
+data:
+  root: data
+  corruptions: [snow, frost, fog, brightness]
+  severities: [5, 4, 3, 2, 1]
+  num_examples: 5000
+  order: sequential
+  batch_size: 64
+  num_workers: 0
+model:
+  source: resnet
+  name: resnet18
+  num_classes: 1000
+adapt:
+  method: tent
+  steps: 1
+  episodic: false
+  optimizer: sgd
+  lr: 0.00025
+  momentum: 0.9
+  weight_decay: 0.0
+  epochs: 1
+runtime:
+  device: auto
+  seed: 0
+  output_dir: outputs

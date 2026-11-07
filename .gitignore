@@ -1,0 +1,39 @@
+# General
+
+*.pyc
+__pycache__/
+.ropeproject/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.cache/
+build/
+dist/
+*.egg-info/
+
+# Data and checkpoints
+
+*.pkl
+*.npy
+*.npz
+*.pth
+*.pt
+*.safetensors
+**/data/*
+!**/data/README.md
+!**/data/.gitkeep
+**/outputs/
+**/ckpt/
+
+# Editors
+
+.ipynb_checkpoints
+.envrc
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Project
+
+/experiments
