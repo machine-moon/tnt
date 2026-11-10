@@ -55,7 +55,7 @@ def test_all_methods_write_cost_predictions_and_metrics(tmp_path: Path) -> None:
         assert float(rows[0]["mean_batch_ms"]) > 0
         assert rows[0]["method"] == method
         predictions = np.load(out / "predictions" / "fog_s5_loop0.npz")
-        assert set(predictions.files) == {"indices", "labels", "preds", "entropy"}
+        assert set(predictions.files) == {"indices", "labels", "preds", "entropy", "confidence"}
         assert len(predictions["preds"]) == 8
         # dataset indices are what let predictions line up across models and methods
         assert sorted(predictions["indices"].tolist()) == list(range(8))
@@ -198,3 +198,60 @@ def test_empty_stream_is_an_error_not_a_zero_accuracy_result(tmp_path: Path) -> 
     config.data.drop_last = True
     with pytest.raises(ValueError, match="no batches"):
         run_experiment(config, ExperimentConfig())
+
+
+def test_come_opinion_is_a_valid_distribution_and_survives_negative_logits() -> None:
+    import torch
+
+    from tnt_pytorch.tent_variants import come_loss, come_opinion
+
+    logits = torch.tensor([[5.0, -3.0, 0.5, -10.0], [-1.0, -2.0, -3.0, -4.0], [30.0, 29.0, -50.0, 0.0]])
+    belief, uncertainty = come_opinion(logits)
+    assert torch.isfinite(belief).all() and torch.isfinite(uncertainty).all()
+    assert (belief >= 0).all() and (uncertainty > 0).all()
+    assert torch.allclose(belief.sum(dim=1) + uncertainty.squeeze(1), torch.ones(3), atol=1e-6)
+    assert torch.isfinite(come_loss(logits)).all()
+    assert torch.allclose(uncertainty[1], torch.ones(1))  # no positive logit: all mass on "unknown"
+    assert come_loss(logits)[1] < 1e-6  # ... which has zero entropy
+
+
+def test_come_logit_norm_blocks_gradient_through_the_norm() -> None:
+    import torch
+
+    from tnt_pytorch.tent_variants import come_opinion
+
+    logits = torch.tensor([[2.0, 1.0, 0.5]], requires_grad=True)
+    _, uncertainty = come_opinion(logits)
+    uncertainty.sum().backward()
+    assert logits.grad is not None
+    # moving the logits along themselves (changing only their norm) must not change u through the gradient
+    assert abs(float((logits.grad * logits.detach()).sum())) < 1e-5
+
+
+def test_come_objective_runs_and_changes_adaptation(tmp_path: Path) -> None:
+    config = _config(tmp_path / "t")
+    plain = run_experiment(config, ExperimentConfig())
+    come = run_experiment(_config(tmp_path / "c"), ExperimentConfig(objective="come"))
+    assert come["rows"][0]["variant"] == "come"
+    assert math.isfinite(come["rows"][0]["error"])
+    change = _read(come["out_dir"] / "layer_change.csv")
+    assert any(float(item["abs_change"]) > 0.0 for item in change)
+    assert plain["rows"][0]["variant"] == "full"
+
+
+def test_come_cannot_be_combined_with_the_entropy_filter() -> None:
+    with pytest.raises(ValueError, match="cannot be combined"):
+        ExperimentConfig(objective="come", entropy_fraction=0.4).validate()
+    with pytest.raises(ValueError, match="objective"):
+        ExperimentConfig(objective="nope").validate()
+
+
+def test_adapt_every_skips_updates_between_adapting_batches(tmp_path: Path) -> None:
+    every = run_experiment(_config(tmp_path / "e"), ExperimentConfig(adapt_every=4))
+    always = run_experiment(_config(tmp_path / "a"), ExperimentConfig())
+    assert every["rows"][0]["variant"] == "every4"
+    change_every = sum(float(i["abs_change"]) for i in _read(every["out_dir"] / "layer_change.csv"))
+    change_always = sum(float(i["abs_change"]) for i in _read(always["out_dir"] / "layer_change.csv"))
+    assert 0.0 < change_every < change_always  # 1 of 4 batches adapts, so the weights move less
+    with pytest.raises(ValueError, match="adapt_every"):
+        ExperimentConfig(adapt_every=0).validate()

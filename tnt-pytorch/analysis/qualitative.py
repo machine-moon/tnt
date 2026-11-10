@@ -1,7 +1,9 @@
-"""Pick images TENT fixes, breaks, and leaves wrong, and save them as a labelled contact sheet.
+"""Pick images adaptation (COME) fixes, breaks, and leaves wrong, and save them as a labelled contact sheet.
 
     python analysis/qualitative.py --data-root data --corruption fog --severity 5 \
-        --source-dir outputs/levit_e1_source --tent-dir outputs/levit_e3_tent
+        --source-dir outputs/levit_i1_source --adapted-dir outputs/levit_i1_come
+
+For heatmaps of where each model looks, use analysis/gradcam.py (same groups).
 
 Both runs must have used the same seed, so image indices refer to the same pictures. Pass another
 model's two run directories to see its groups, then compare the saved index lists across models to
@@ -22,8 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tnt_pytorch.data import ImageNetC  # noqa: E402
 
 GROUPS = (
-    ("fixed by TENT", "source wrong, TENT right"),
-    ("broken by TENT", "source right, TENT wrong"),
+    ("fixed by COME", "source wrong, COME right"),
+    ("broken by COME", "source right, COME wrong"),
     ("still wrong", "both wrong"),
 )
 THUMB = 224
@@ -43,11 +45,11 @@ def load_predictions(run_dir: Path, corruption: str, severity: int) -> dict[int,
     return {int(i): (int(y), int(p)) for i, y, p in zip(data["indices"], data["labels"], data["preds"])}
 
 
-def split_groups(source: dict[int, tuple[int, int]], tent: dict[int, tuple[int, int]]) -> dict[str, list[int]]:
+def split_groups(source: dict[int, tuple[int, int]], adapted: dict[int, tuple[int, int]]) -> dict[str, list[int]]:
     groups: dict[str, list[int]] = {"fixed": [], "broken": [], "still_wrong": [], "both_right": []}
-    for index in sorted(set(source) & set(tent)):
+    for index in sorted(set(source) & set(adapted)):
         label, before = source[index]
-        _, after = tent[index]
+        _, after = adapted[index]
         if before != label and after == label:
             groups["fixed"].append(index)
         elif before == label and after != label:
@@ -60,14 +62,14 @@ def split_groups(source: dict[int, tuple[int, int]], tent: dict[int, tuple[int, 
 
 
 def shorten(text: str, limit: int = 30) -> str:
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def contact_sheet(
     picks: dict[str, list[int]],
     dataset: ImageNetC,
     source: dict[int, tuple[int, int]],
-    tent: dict[int, tuple[int, int]],
+    adapted: dict[int, tuple[int, int]],
     names: list[str],
 ) -> Image.Image:
     columns = max((len(v) for v in picks.values()), default=1) or 1
@@ -85,11 +87,11 @@ def contact_sheet(
             left = column * THUMB
             sheet.paste(thumb, (left, top + header))
             label, before = source[index]
-            after = tent[index][1]
+            after = adapted[index][1]
             lines = (
                 f"true:   {shorten(names[label])}",
                 f"source: {shorten(names[before])}",
-                f"TENT:   {shorten(names[after])}",
+                f"COME:   {shorten(names[after])}",
             )
             for line_number, line in enumerate(lines):
                 draw.text((left + 4, top + header + THUMB + 3 + 13 * line_number), line, fill=(82, 81, 78))
@@ -102,16 +104,16 @@ def main() -> int:
     parser.add_argument("--corruption", default="fog")
     parser.add_argument("--severity", type=int, default=5)
     parser.add_argument("--source-dir", type=Path, required=True)
-    parser.add_argument("--tent-dir", type=Path, required=True)
+    parser.add_argument("--adapted-dir", type=Path, required=True)
     parser.add_argument("--per-group", type=int, default=5)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--save-indices", type=Path, help="write the full index lists per group as JSON")
     args = parser.parse_args()
     source = load_predictions(args.source_dir, args.corruption, args.severity)
-    tent = load_predictions(args.tent_dir, args.corruption, args.severity)
-    groups = split_groups(source, tent)
-    total = len(set(source) & set(tent))
+    adapted = load_predictions(args.adapted_dir, args.corruption, args.severity)
+    groups = split_groups(source, adapted)
+    total = len(set(source) & set(adapted))
     print(f"{args.corruption} severity {args.severity}: {total} images in common")
     for key, indices in groups.items():
         print(f"  {key:<12}{len(indices):>7}  ({100 * len(indices) / max(1, total):.1f}%)")
@@ -124,8 +126,8 @@ def main() -> int:
         chosen = rng.choice(pool, size=min(args.per_group, len(pool)), replace=False).tolist() if pool else []
         picks[title] = [int(i) for i in chosen]
     dataset = ImageNetC(args.data_root, args.corruption, args.severity)
-    sheet = contact_sheet(picks, dataset, source, tent, class_names())
-    out = args.out or args.tent_dir.parent / "figures" / f"qualitative_{args.corruption}_s{args.severity}.png"
+    sheet = contact_sheet(picks, dataset, source, adapted, class_names())
+    out = args.out or args.adapted_dir.parent / "figures" / f"qualitative_{args.corruption}_s{args.severity}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out)
     print(f"saved {out}")

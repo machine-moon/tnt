@@ -1,6 +1,7 @@
 """Report figures from ``outputs/``: needs matplotlib.
 
-    uv run --no-sync --with matplotlib python analysis/plots.py [--outputs outputs] [--prefix levit]
+    uv run --no-sync --with matplotlib python analysis/plots.py [--outputs outputs] \
+        [--models levit,mobilevitv2,edgenext,resnet50]
 
 Every figure has a table version in ``outputs/summary.md`` (python analysis/summarize.py). Colors are
 the validated categorical slots 1-4; the aqua and yellow slots are below 3:1 contrast on the light
@@ -18,13 +19,14 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-from common import load_layer_change, load_metrics, mean, select  # noqa: E402
+from common import load_layer_change, load_metrics, load_profiles, mean, seed_spread, select  # noqa: E402
 
 SURFACE, INK, INK_2, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e6e5e1"
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]  # blue, orange, aqua, yellow (fixed order)
 MARKERS = ["o", "s", "^", "D"]
-METHODS = {"source": 0, "norm": 1, "tent": 2}  # a method keeps its color on every figure
-LABELS = {"source": "source", "norm": "BN stats only", "tent": "TENT"}
+# a model keeps its color slot on every figure (fixed order, never cycled)
+MODEL_SLOTS = {"levit": 0, "mobilevitv2": 1, "edgenext": 2, "resnet50": 3}
+PHASE_SHADES = {"forward": 1.0, "loss": 0.75, "backward": 0.5, "step": 0.3}
 
 
 def style() -> None:
@@ -67,140 +69,167 @@ def save(fig: Any, path: Path) -> None:
     print(f"saved {path}")
 
 
-def fig_methods(rows: list[dict[str, Any]], p: str, out: Path) -> None:
-    runs = {"source": f"{p}_e1_source", "norm": f"{p}_e2_norm", "tent": f"{p}_e3_tent"}
-    corruptions = sorted({r["corruption"] for r in select(rows, run=runs["tent"])} or {r["corruption"] for r in rows})
-    if not corruptions:
-        return
-    fig, axes = plt.subplots(1, len(corruptions), figsize=(3.1 * len(corruptions), 3.0), sharey=True, squeeze=False)
-    for ax, corruption in zip(axes[0], corruptions):
-        for method, run in runs.items():
-            chosen = select(rows, run=run, corruption=corruption)
-            by_severity = defaultdict(list)
-            for r in chosen:
-                by_severity[r["severity"]].append(100 * r["error"])
-            xs = sorted(by_severity)
-            if xs:
-                line(ax, xs, [mean(by_severity[x]) for x in xs], METHODS[method], LABELS[method], label_end=False)
-        ax.set_title(corruption, loc="left", color=INK_2)
-        ax.set_xlabel("severity")
-        ax.set_xticks([1, 2, 3, 4, 5])
-    axes[0][0].set_ylabel("top-1 error (%)")
-    axes[0][0].legend(loc="upper left")
-    fig.suptitle("Error by weather corruption and severity", x=0.01, ha="left", fontsize=11)
-    save(fig, out / "methods_by_severity.png")
+def slot_of(model: str) -> int:
+    return MODEL_SLOTS.get(model, 0) % len(SERIES)
 
 
-def fig_batch(rows: list[dict[str, Any]], p: str, out: Path) -> None:
-    sweep = [r for r in rows if r["run"].startswith(f"{p}_e4_")]
-    source = select(rows, run=f"{p}_e7_ref_source") or select(rows, run=f"{p}_e1_source", severity=5)
-    if not sweep:
+def fig_batch(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
+    """I2 main figure: COME's gain over no adaptation vs batch size (solid), BN-only gain (dashed)."""
+    fig, ax = plt.subplots(figsize=(5.4, 3.4))
+    drawn = False
+    for m in models:
+        sweep = [r for r in rows if r["run"].startswith(f"{m}_i2_") and "_bs" in r["run"]]
+        source = select(rows, run=f"{m}_i2_source")
+        if not sweep or not source:
+            continue
+        base = 100 * mean([r["error"] for r in source])
+        sizes = sorted({r["batch_size"] for r in sweep})
+        for method, style_ in (("come", "-"), ("norm", (0, (4, 3)))):
+            xs, ys, errs = [], [], []
+            for size in sizes:
+                per_seed: dict[str, list[float]] = defaultdict(list)
+                for r in sweep:
+                    if r["run"].startswith(f"{m}_i2_{method}_bs{size}_s"):
+                        per_seed[r["run"]].append(100 * r["error"])
+                if per_seed:
+                    gains = [base - mean(values) for values in per_seed.values()]
+                    average, spread = seed_spread(gains)
+                    xs.append(size)
+                    ys.append(average)
+                    errs.append(spread)
+            if not xs:
+                continue
+            slot = slot_of(m)
+            label = m if method == "come" else f"{m} (BN stats only)"
+            ax.errorbar(
+                xs,
+                ys,
+                yerr=errs,
+                color=SERIES[slot],
+                ls=style_,
+                lw=1.8 if method == "come" else 1.2,
+                marker=MARKERS[slot],
+                ms=5,
+                mec=SURFACE,
+                mew=1.0,
+                capsize=2,
+                label=label,
+                zorder=3,
+            )
+            drawn = True
+    if not drawn:
+        plt.close(fig)
         return
-    fig, ax = plt.subplots(figsize=(4.8, 3.2))
-    sizes = sorted({r["batch_size"] for r in sweep})
-    for method in ("norm", "tent"):
-        ys = [mean([100 * r["error"] for r in sweep if r["method"] == method and r["batch_size"] == s]) for s in sizes]
-        line(ax, sizes, ys, METHODS[method], LABELS[method])
-    if source:
-        level = 100 * mean([r["error"] for r in source])
-        ax.axhline(level, color=SERIES[0], lw=1.2, ls=(0, (4, 3)))
-        ax.annotate("source", (sizes[0], level), xytext=(0, 5), textcoords="offset points", color=INK_2, fontsize=8)
+    ax.axhline(0, color=INK_2, lw=0.8)
     ax.set_xscale("log", base=2)
-    ax.set_xticks(sizes)
-    ax.set_xticklabels([str(s) for s in sizes])
+    ticks = sorted({r["batch_size"] for r in rows if "_i2_" in r["run"] and "_bs" in r["run"]})
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([str(t) for t in ticks])
     ax.set_xlabel("batch size")
-    ax.set_ylabel("top-1 error (%), severity 5")
-    ax.set_title("Batch size and test-time adaptation", loc="left")
-    ax.set_xlim(right=max(sizes) * 2.2)
-    save(fig, out / "batch_size_sweep.png")
+    ax.set_ylabel("accuracy gain over no adaptation (points)")
+    ax.set_title("COME on edge models: gain vs batch size (severity 5)", loc="left")
+    ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+    save(fig, out / "i2_batch_size_sweep.png")
 
 
-def fig_tradeoff(rows: list[dict[str, Any]], p: str, out: Path) -> None:
-    def sev5(run: str) -> list[dict[str, Any]]:
-        return select(rows, run=run, severity=5, loop=0)
-
-    points = [("source", sev5(f"{p}_e1_source")), ("full TENT", sev5(f"{p}_e3_tent"))]
-    points += [
-        (run.removeprefix(f"{p}_e5_"), sev5(run))
-        for run in sorted({r["run"] for r in rows if r["run"].startswith(f"{p}_e5_")})
-    ]
-    points = [(label, chosen) for label, chosen in points if chosen]
-    if len(points) < 2:
-        return
-    fig, ax = plt.subplots(figsize=(5.0, 3.4))
-    for label, chosen in points:
-        x, y = mean([r["mean_batch_ms"] for r in chosen]), 100 * mean([r["error"] for r in chosen])
-        ax.scatter([x], [y], s=46, color=SERIES[0], edgecolor=SURFACE, linewidth=1.2, zorder=3)
-        ax.annotate(label, (x, y), xytext=(6, 4), textcoords="offset points", color=INK_2, fontsize=8)
-    ax.set_xlabel("time per batch (ms)")
-    ax.set_ylabel("top-1 error (%), severity 5")
-    ax.set_title("Accuracy versus adaptation cost", loc="left")
-    ax.margins(x=0.18)
-    save(fig, out / "accuracy_vs_cost.png")
-
-
-def fig_layers(outputs: Path, p: str, out: Path) -> None:
-    changes = [r for r in load_layer_change(outputs, f"{p}_e3_tent") if r["severity"] == 5]
-    if not changes:
-        return
-    corruptions = list(dict.fromkeys(r["corruption"] for r in changes))
-    fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.2))
-    for ax, (param, column, title) in zip(
-        axes, (("weight", "rel_change", "scale γ: relative change"), ("bias", "abs_change", "shift β: absolute change"))
-    ):
-        for slot, corruption in enumerate(corruptions[: len(SERIES)]):
-            chosen = sorted(
-                (r for r in changes if r["corruption"] == corruption and r["param"] == param), key=lambda r: r["depth"]
+def fig_cost(profiles: list[dict[str, Any]], models: list[str], out: Path) -> None:
+    """I6 figure: time per batch split into phases, plain inference as a marker, per model and setting."""
+    for batch in (1, 64):
+        bars = []
+        for m in models:
+            for kind, label in (("come", "full"), ("last", "last layers")):
+                found = [p for p in profiles if p["run"] == f"{m}_i6_profile_{kind}_bs{batch}"]
+                if found:
+                    bars.append((m, f"{m} · {label}", found[0]))
+        if not bars:
+            continue
+        fig, ax = plt.subplots(figsize=(6.0, 0.42 * len(bars) + 1.2))
+        for row, (m, label, p) in enumerate(bars):
+            left = 0.0
+            for phase, shade in PHASE_SHADES.items():
+                width = p.get(f"{phase}_ms", 0.0)
+                ax.barh(
+                    row,
+                    width,
+                    left=left,
+                    height=0.62,
+                    color=SERIES[slot_of(m)],
+                    alpha=shade,
+                    edgecolor=SURFACE,
+                    linewidth=2,
+                    label=phase if row == 0 else None,
+                )
+                left += width
+            ax.plot(
+                [p["plain_ms"]],
+                [row],
+                marker="|",
+                ms=14,
+                mew=2,
+                color=INK,
+                zorder=4,
+                label="plain inference" if row == 0 else None,
             )
-            line(ax, [r["depth"] for r in chosen], [r[column] for r in chosen], slot, corruption, label_end=False)
-        ax.set_xlabel("depth (0 = input, 1 = classifier)")
-        ax.set_title(title, loc="left", color=INK_2)
-    axes[0].legend(loc="upper left")
-    fig.suptitle("Where TENT changes LeViT's normalization layers", x=0.01, ha="left", fontsize=11)
-    save(fig, out / "layer_change.png")
+            ax.annotate(
+                f"total {p['adapt_total_ms']:.1f} ms",
+                (left, row),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=8,
+                color=INK_2,
+            )
+        ax.set_yticks(range(len(bars)))
+        ax.set_yticklabels([label for _, label, _ in bars])
+        ax.invert_yaxis()
+        ax.set_xlabel("time per batch (ms), device synchronized")
+        ax.set_title(f"Where adaptation time goes, batch {batch}", loc="left")
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.3), ncol=5, fontsize=8)
+        ax.margins(x=0.15)
+        save(fig, out / f"i6_cost_bs{batch}.png")
 
 
-def fig_continual(rows: list[dict[str, Any]], p: str, out: Path) -> None:
-    stream = select(rows, run=f"{p}_e7_continual")
-    if not stream:
-        return
-    corruptions = list(dict.fromkeys(r["corruption"] for r in stream))
-    fig, ax = plt.subplots(figsize=(5.6, 3.4))
-    loops = sorted({r["loop"] for r in stream})
-    for slot, corruption in enumerate(corruptions[: len(SERIES)]):
-        ys = [
-            mean([100 * r["error"] for r in stream if r["loop"] == loop and r["corruption"] == corruption])
-            for loop in loops
+def fig_layers(outputs: Path, models: list[str], out: Path) -> None:
+    """I7 (saved data): relative change of normalization scale γ by depth, per model."""
+    fig, ax = plt.subplots(figsize=(5.4, 3.2))
+    drawn = False
+    for m in models:
+        change = [
+            r for r in load_layer_change(outputs, f"{m}_i1_come") if r["severity"] == 5 and r["param"] == "weight"
         ]
-        line(ax, [loop + 1 for loop in loops], ys, slot, corruption)
-        reference = select(rows, run=f"{p}_e7_ref_tent", corruption=corruption)
-        if reference:
-            ax.axhline(
-                100 * mean([r["error"] for r in reference]), color=SERIES[slot], lw=1.0, ls=(0, (2, 3)), alpha=0.8
-            )
-    ax.set_xlabel("pass through the four corruptions (no resets)")
-    ax.set_ylabel("top-1 error (%), severity 5")
-    ax.set_xticks([loop + 1 for loop in loops])
-    ax.set_title("Continual adaptation (dotted: episodic TENT)", loc="left")
-    ax.set_xlim(right=max(loops) + 2.6)
-    save(fig, out / "continual.png")
+        if not change:
+            continue
+        by_depth: dict[float, list[float]] = defaultdict(list)
+        for r in change:
+            by_depth[r["depth"]].append(r["rel_change"])
+        xs = sorted(by_depth)
+        line(ax, xs, [mean(by_depth[x]) for x in xs], slot_of(m), m, label_end=False)
+        drawn = True
+    if not drawn:
+        plt.close(fig)
+        return
+    ax.set_xlabel("depth (0 = input, 1 = classifier)")
+    ax.set_ylabel("relative change of γ")
+    ax.set_title("Where COME changes the normalization layers (severity 5)", loc="left")
+    ax.legend(loc="upper left", fontsize=8)
+    save(fig, out / "i7_layer_change.png")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--outputs", type=Path, default=Path("outputs"))
-    parser.add_argument("--prefix", default="levit")
+    parser.add_argument("--models", default="levit,mobilevitv2,edgenext,resnet50")
     args = parser.parse_args()
     rows = load_metrics(args.outputs)
-    if not rows:
-        raise SystemExit(f"no metrics.csv files under {args.outputs}")
+    profiles = load_profiles(args.outputs)
+    if not rows and not profiles:
+        raise SystemExit(f"no metrics.csv or profile.csv files under {args.outputs}")
+    models = [m.strip() for m in args.models.split(",") if m.strip()]
     style()
     out = args.outputs / "figures"
-    fig_methods(rows, args.prefix, out)
-    fig_batch(rows, args.prefix, out)
-    fig_tradeoff(rows, args.prefix, out)
-    fig_layers(args.outputs, args.prefix, out)
-    fig_continual(rows, args.prefix, out)
+    fig_batch(rows, models, out)
+    fig_cost(profiles, models, out)
+    fig_layers(args.outputs, models, out)
     return 0
 
 

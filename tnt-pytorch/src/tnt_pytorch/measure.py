@@ -1,14 +1,18 @@
-"""Measurement helpers: a ``BatchObserver`` for cost and predictions, and layer-wise parameter change."""
+"""Measurement helpers: a ``BatchObserver`` for cost and predictions, per-phase timing, memory
+accounting, operator/kernel counts, and layer-wise parameter change."""
 
 from __future__ import annotations
 
 import statistics
+import time
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 import torch
 from torch import Tensor, nn
 
+from tnt_pytorch.device import sync
 from tnt_pytorch.device.memory import allocated_memory_mb, peak_memory_mb, reset_peak_memory
 from tnt_pytorch.tent import softmax_entropy
 
@@ -37,7 +41,13 @@ class StreamRecorder:
     def _clear(self) -> None:
         self.seconds: list[float] = []
         self.counts: list[int] = []
-        self._kept: dict[str, list[np.ndarray]] = {"indices": [], "labels": [], "preds": [], "entropy": []}
+        self._kept: dict[str, list[np.ndarray]] = {
+            "indices": [],
+            "labels": [],
+            "preds": [],
+            "entropy": [],
+            "confidence": [],
+        }
         self._offset = 0
         self.peak_mb = 0.0
         self.baseline_mb = 0.0
@@ -58,6 +68,7 @@ class StreamRecorder:
                 self._kept["labels"].append(targets.cpu().numpy())
                 self._kept["preds"].append(logits.argmax(dim=1).cpu().numpy())
                 self._kept["entropy"].append(softmax_entropy(logits, dim=1).cpu().numpy())
+                self._kept["confidence"].append(logits.softmax(dim=1).max(dim=1).values.cpu().numpy())
         self._offset += count
 
     def end(self) -> None:
@@ -81,6 +92,85 @@ class StreamRecorder:
         if not self.keep_predictions or not self._kept["preds"]:
             return None
         return {key: np.concatenate(value) for key, value in self._kept.items()}
+
+
+PHASES = ("forward", "loss", "backward", "step")
+_MIB = 1024 * 1024
+
+
+class PhaseTimer:
+    """``on_phase`` hook for ``Tent``: wall time of each phase of every adaptation step.
+
+    The device is synchronized at every mark, so each phase's time is the work actually done in it.
+    Batches that skip the update record no "backward"/"step" (counted as 0 ms in ``summary``).
+    """
+
+    def __init__(self) -> None:
+        self.enabled = True
+        self.reset()
+
+    def reset(self) -> None:
+        self.records: list[dict[str, float]] = []
+        self._last = 0.0
+        self._current: dict[str, float] | None = None
+
+    def __call__(self, phase: str) -> None:
+        if not self.enabled:
+            return
+        sync()
+        now = time.perf_counter()
+        if phase == "begin":
+            self._current = {}
+            self.records.append(self._current)
+        elif self._current is not None:
+            self._current[phase] = now - self._last
+        self._last = now
+
+    def summary(self, skip: int = 0) -> dict[str, float]:
+        """Mean milliseconds per phase (and their sum) over the records after the first ``skip``."""
+        records = self.records[skip:] if len(self.records) > skip else self.records
+        out = {
+            f"{phase}_ms": 1000.0 * statistics.fmean(r.get(phase, 0.0) for r in records) if records else 0.0
+            for phase in PHASES
+        }
+        out["step_total_ms"] = sum(out[f"{phase}_ms"] for phase in PHASES)
+        out["updates"] = float(sum(1 for r in records if "step" in r))
+        out["timed_batches"] = float(len(records))
+        return out
+
+
+def tensors_mb(tensors: Any) -> float:
+    """Total size of an iterable of tensors in MiB."""
+    return sum(t.numel() * t.element_size() for t in tensors if isinstance(t, Tensor)) / _MIB
+
+
+def optimizer_state_mb(optimizer: torch.optim.Optimizer | None) -> float:
+    """Size of an optimizer's state (e.g. SGD momentum buffers) in MiB."""
+    if optimizer is None:
+        return 0.0
+    return tensors_mb(value for state in optimizer.state.values() for value in state.values())
+
+
+def count_operations(step: Callable[[], Any], device: torch.device, batches: int) -> dict[str, float]:
+    """Run ``step`` ``batches`` times under ``torch.profiler`` and count operators and GPU kernels.
+
+    Returns per-batch averages: ``aten_ops`` (every ATen operator call, nested calls included) and, on
+    CUDA, ``gpu_kernels`` (device kernel launches). Many tiny kernels at batch size 1 point to launch
+    overhead rather than arithmetic as the cost.
+    """
+    from torch.profiler import ProfilerActivity, profile
+
+    activities = [ProfilerActivity.CPU]
+    if device.type == "cuda":
+        activities.append(ProfilerActivity.CUDA)
+    with profile(activities=activities) as prof:
+        for _ in range(batches):
+            step()
+        sync()
+    events = list(prof.events())
+    aten = sum(1 for event in events if event.name.startswith("aten::"))
+    kernels = sum(1 for event in events if str(getattr(event, "device_type", "")).endswith("CUDA"))
+    return {"aten_ops": aten / max(1, batches), "gpu_kernels": kernels / max(1, batches)}
 
 
 def layer_change_rows(
@@ -120,4 +210,12 @@ def layer_change_rows(
     return rows
 
 
-__all__ = ["StreamRecorder", "layer_change_rows"]
+__all__ = [
+    "PHASES",
+    "PhaseTimer",
+    "StreamRecorder",
+    "count_operations",
+    "layer_change_rows",
+    "optimizer_state_mb",
+    "tensors_mb",
+]

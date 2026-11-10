@@ -13,6 +13,7 @@ from typing import Any, Protocol
 import torch
 from torch import nn
 
+from tnt_pytorch.bn_stats import BatchNormPlan, apply_batchnorm_plan
 from tnt_pytorch.config import Config, dump_yaml, resolve_normalize
 from tnt_pytorch.data import build_dataset, make_loader
 from tnt_pytorch.device import (
@@ -217,9 +218,7 @@ def resolve_preprocessing(
     return normalize, (spec.mean if use_spec_stats else None), (spec.std if use_spec_stats else None)
 
 
-def split_dataset(
-    config: Config, spec: ModelSpec, corruption: str, severity: int, preprocessing: Any = None
-) -> Any:
+def split_dataset(config: Config, spec: ModelSpec, corruption: str, severity: int, preprocessing: Any = None) -> Any:
     """Build one seeded, preprocessed ImageNet-C split."""
     normalize, mean, std = preprocessing or resolve_preprocessing(config, spec)
     return build_dataset(
@@ -339,22 +338,36 @@ def setup_adaptation(
     lr: float | None = None,
     select_params: Callable[[nn.Module], tuple[list[nn.Parameter], list[str]]] | None = None,
     reduce: Callable[[torch.Tensor], torch.Tensor | None] | None = None,
+    objective: Callable[[torch.Tensor], torch.Tensor | None] | None = None,
+    bn_plan: BatchNormPlan | None = None,
+    on_phase: Callable[[str], None] | None = None,
 ) -> tuple[nn.Module, dict[str, Any]]:
     """Configure source, norm, or tent on a device-placed model.
 
     Tent-only hooks: ``lr`` overrides ``config.adapt.lr``; ``select_params(model)`` returns the subset of
-    normalization parameters to train (it must freeze the rest); ``reduce`` is the loss hook of ``Tent``.
+    normalization parameters to train (it must freeze the rest); ``reduce`` and ``objective`` are the
+    loss hooks of ``Tent`` (entropy -> loss, and logits -> loss, respectively); ``on_phase`` is Tent's
+    timing hook. ``bn_plan`` (norm and tent) sets where BatchNorm statistics come from; build it with
+    ``plan_batchnorm`` on the pretrained model before calling this.
     """
     if config.adapt.method == "source":
         model.eval()
         return model, {"method": "source"}
+    bn_info: dict[str, Any] = {}
+
+    def prepare(configured: nn.Module) -> None:
+        if bn_plan is not None:
+            bn_info.update(apply_batchnorm_plan(configured, bn_plan))
+
     if config.adapt.method == "norm":
-        normed = Norm(model, eps=config.adapt.bn_eps, momentum=config.adapt.bn_momentum)
+        normed = Norm(model, eps=config.adapt.bn_eps, momentum=config.adapt.bn_momentum, prepare=prepare)
         return normed, {
             "method": "norm",
             "bn_modules": norm_parameter_summary(normed.model)["batch_norm_modules"],
+            **bn_info,
         }
     model = configure_model(model)
+    prepare(model)
     params, names = collect_params(model)
     if select_params is not None:
         params, names = select_params(model)
@@ -367,12 +380,14 @@ def setup_adaptation(
         episodic=config.adapt.episodic,
         logits_fn=spec.logits_fn,
         reduce=reduce,
+        objective=objective,
+        on_phase=on_phase,
     )
     summary = parameter_summary(model)
     adaptable = sum(parameter.numel() for parameter in params)
     summary["adaptable_parameters"] = adaptable
     summary["fraction"] = (adaptable / summary["total_parameters"]) if summary["total_parameters"] else 0.0
-    return tented, {"method": "tent", **summary, "parameters": names}
+    return tented, {"method": "tent", **summary, **bn_info, "parameters": names}
 
 
 def build_optimizer(params: list[nn.Parameter], config: Config, lr: float | None = None) -> torch.optim.Optimizer:
