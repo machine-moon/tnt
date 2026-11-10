@@ -5,9 +5,10 @@ from __future__ import annotations
 import csv
 import json
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import torch
 from torch import nn
@@ -21,6 +22,7 @@ from tnt_pytorch.device import (
     move_model,
     resolve_device,
     seed_everything,
+    sync,
 )
 from tnt_pytorch.models import ModelSpec, build_model
 from tnt_pytorch.norm import Norm
@@ -126,6 +128,16 @@ class BenchmarkResult:
         }
 
 
+class BatchObserver(Protocol):
+    """Optional hook for ``evaluate``: sees every batch with the seconds its model step took."""
+
+    def begin(self) -> None: ...
+
+    def batch(self, inputs: torch.Tensor, targets: torch.Tensor, logits: torch.Tensor, seconds: float) -> None: ...
+
+    def end(self) -> None: ...
+
+
 def evaluate(
     model: nn.Module,
     loader: torch.utils.data.DataLoader,
@@ -135,22 +147,36 @@ def evaluate(
     max_batches: int | None = None,
     adapting: bool = False,
     amp: bool = False,
+    observer: BatchObserver | None = None,
 ) -> EvalMetrics:
-    """Evaluate a model, optionally leaving gradients enabled for Tent."""
+    """Evaluate a model, optionally leaving gradients enabled for Tent.
+
+    With an ``observer``, each model step (forward, plus backward and update when adapting) is timed
+    with the device synchronized around it and reported to the observer; metrics are unchanged.
+    """
     total_examples = 0
     total_correct = 0
     loss_sum = 0.0
     entropy_sum = 0.0
     context = torch.enable_grad() if adapting else torch.inference_mode()
+    if observer is not None:
+        observer.begin()
     with context:
         for batch_index, (inputs, targets) in enumerate(loader):
             if max_batches is not None and batch_index >= max_batches:
                 break
             inputs = inputs.to(device)
             targets = targets.to(device)
+            if observer is not None:
+                sync()
+                started = time.perf_counter()
             with autocast(device, amp):
                 outputs = model(inputs)
                 logits = extract_logits(outputs, logits_fn)
+            if observer is not None:
+                sync()
+                seconds = time.perf_counter() - started
+            with autocast(device, amp):
                 loss = torch.nn.functional.cross_entropy(logits, targets, reduction="sum")
                 entropy = softmax_entropy(logits, dim=1).sum()
             predictions = logits.detach().argmax(dim=1)
@@ -158,47 +184,99 @@ def evaluate(
             total_examples += int(targets.numel())
             loss_sum += float(loss.detach().item())
             entropy_sum += float(entropy.detach().item())
+            if observer is not None:
+                observer.batch(inputs, targets, logits.detach(), seconds)
+    if observer is not None:
+        observer.end()
+    if total_examples == 0:
+        raise ValueError(
+            "no batches were evaluated: the split is smaller than the batch size with drop_last=true "
+            "(lower data.batch_size, raise data.num_examples, or set data.drop_last=false)"
+        )
     return EvalMetrics(total_examples, total_correct, loss_sum, entropy_sum)
 
 
-def run_benchmark(config: Config) -> BenchmarkResult:
-    """Run source, norm, or tent over the ImageNet-C weather group."""
-    config.validate()
-    started = time.perf_counter()
-    device = resolve_device(config.runtime.device)
-    configure_determinism(config.runtime.deterministic)
-    seed_everything(config.runtime.seed, device)
-    model, spec = build_model(config.model)
+@dataclass(frozen=True)
+class ScheduleItem:
+    """One finished pass over a corruption/severity split."""
+
+    loop: int
+    severity: int
+    corruption: str
+    dataset: Any
+    metrics: EvalMetrics
+    observer: Any = None
+
+
+def resolve_preprocessing(
+    config: Config, spec: ModelSpec
+) -> tuple[str | None, tuple[float, ...] | None, tuple[float, ...] | None]:
+    """Normalization preset, mean, and std for this config and model (spec statistics unless overridden)."""
     normalize = resolve_normalize(config, spec)
     use_spec_stats = config.data.normalize is None and config.model.normalize is None
-    mean = spec.mean if use_spec_stats else None
-    std = spec.std if use_spec_stats else None
-    model = move_model(model, device)
-    adapted, adaptation_info = setup_adaptation(model, config, spec)
-    rows: list[BenchmarkRow] = []
-    for severity in config.data.severities:
-        for corruption in config.data.corruptions:
-            dataset = build_dataset(
-                config.data.root,
-                corruption=corruption,
-                severity=severity,
-                order=config.data.order,
-                seed=config.runtime.seed,
-                num_examples=config.data.num_examples,
-                normalize=normalize,
-                mean=mean,
-                std=std,
-                resize_size=spec.resize_size,
-                crop_size=spec.crop_size,
-            )
-            loader = make_loader(
-                dataset,
-                batch_size=config.data.batch_size,
-                device=device,
-                num_workers=config.data.num_workers,
-                drop_last=config.data.drop_last,
-            )
-            reset(adapted)
+    return normalize, (spec.mean if use_spec_stats else None), (spec.std if use_spec_stats else None)
+
+
+def split_dataset(
+    config: Config, spec: ModelSpec, corruption: str, severity: int, preprocessing: Any = None
+) -> Any:
+    """Build one seeded, preprocessed ImageNet-C split."""
+    normalize, mean, std = preprocessing or resolve_preprocessing(config, spec)
+    return build_dataset(
+        config.data.root,
+        corruption=corruption,
+        severity=severity,
+        order=config.data.order,
+        seed=config.runtime.seed,
+        num_examples=config.data.num_examples,
+        normalize=normalize,
+        mean=mean,
+        std=std,
+        resize_size=spec.resize_size,
+        crop_size=spec.crop_size,
+    )
+
+
+def split_loader(dataset: Any, config: Config, device: torch.device) -> torch.utils.data.DataLoader:
+    return make_loader(
+        dataset,
+        batch_size=config.data.batch_size,
+        device=device,
+        num_workers=config.data.num_workers,
+        drop_last=config.data.drop_last,
+    )
+
+
+def run_schedule(
+    adapted: nn.Module,
+    config: Config,
+    spec: ModelSpec,
+    device: torch.device,
+    *,
+    loops: int = 1,
+    continual: bool = False,
+    observer_factory: Callable[[Any], BatchObserver] | None = None,
+) -> Iterator[ScheduleItem]:
+    """Run every (severity, corruption) split, yielding after each so callers can inspect the model.
+
+    Episodic (default): the model is reset before every split. Continual: it is reset once, before the
+    first split, and adaptation carries across all splits and all ``loops`` passes.
+    ``observer_factory(dataset)`` creates the per-split observer passed to ``evaluate``.
+    """
+    preprocessing = resolve_preprocessing(config, spec)
+    pairs = [(severity, corruption) for severity in config.data.severities for corruption in config.data.corruptions]
+    datasets: dict[tuple[str, int], Any] = {}
+    first = True
+    for loop in range(loops):
+        for severity, corruption in pairs:
+            if (corruption, severity) not in datasets:
+                datasets[(corruption, severity)] = split_dataset(config, spec, corruption, severity, preprocessing)
+            dataset = datasets[(corruption, severity)]
+            loader = split_loader(dataset, config, device)
+            if first or not continual:
+                reset(adapted)
+            first = False
+            observer = observer_factory(dataset) if observer_factory is not None else None
             metrics = EvalMetrics(0, 0, 0.0, 0.0)
             for _ in range(config.adapt.epochs):
                 metrics = evaluate(
@@ -209,16 +287,32 @@ def run_benchmark(config: Config) -> BenchmarkResult:
                     max_batches=config.runtime.max_batches,
                     adapting=config.adapt.method == "tent",
                     amp=config.runtime.amp,
+                    observer=observer,
                 )
-            rows.append(
-                BenchmarkRow(
-                    corruption=corruption,
-                    severity=severity,
-                    epochs=config.adapt.epochs,
-                    manifest=str(getattr(dataset, "manifest", "")),
-                    metrics=metrics,
-                )
-            )
+            yield ScheduleItem(loop, severity, corruption, dataset, metrics, observer)
+
+
+def run_benchmark(config: Config) -> BenchmarkResult:
+    """Run source, norm, or tent over the ImageNet-C weather group."""
+    config.validate()
+    started = time.perf_counter()
+    device = resolve_device(config.runtime.device)
+    configure_determinism(config.runtime.deterministic)
+    seed_everything(config.runtime.seed, device)
+    model, spec = build_model(config.model)
+    normalize = resolve_preprocessing(config, spec)[0]
+    model = move_model(model, device)
+    adapted, adaptation_info = setup_adaptation(model, config, spec)
+    rows = [
+        BenchmarkRow(
+            corruption=item.corruption,
+            severity=item.severity,
+            epochs=config.adapt.epochs,
+            manifest=str(getattr(item.dataset, "manifest", "")),
+            metrics=item.metrics,
+        )
+        for item in run_schedule(adapted, config, spec, device)
+    ]
     return BenchmarkResult(
         config=config.to_dict(),
         model={
@@ -237,8 +331,20 @@ def run_benchmark(config: Config) -> BenchmarkResult:
     )
 
 
-def setup_adaptation(model: nn.Module, config: Config, spec: ModelSpec) -> tuple[nn.Module, dict[str, Any]]:
-    """Configure source, norm, or tent on a device-placed model."""
+def setup_adaptation(
+    model: nn.Module,
+    config: Config,
+    spec: ModelSpec,
+    *,
+    lr: float | None = None,
+    select_params: Callable[[nn.Module], tuple[list[nn.Parameter], list[str]]] | None = None,
+    reduce: Callable[[torch.Tensor], torch.Tensor | None] | None = None,
+) -> tuple[nn.Module, dict[str, Any]]:
+    """Configure source, norm, or tent on a device-placed model.
+
+    Tent-only hooks: ``lr`` overrides ``config.adapt.lr``; ``select_params(model)`` returns the subset of
+    normalization parameters to train (it must freeze the rest); ``reduce`` is the loss hook of ``Tent``.
+    """
     if config.adapt.method == "source":
         model.eval()
         return model, {"method": "source"}
@@ -250,29 +356,38 @@ def setup_adaptation(model: nn.Module, config: Config, spec: ModelSpec) -> tuple
         }
     model = configure_model(model)
     params, names = collect_params(model)
+    if select_params is not None:
+        params, names = select_params(model)
     check_model(model)
-    optimizer = _build_optimizer(params, config)
+    optimizer = build_optimizer(params, config, lr)
     tented = Tent(
         model,
         optimizer,
         steps=config.adapt.steps,
         episodic=config.adapt.episodic,
         logits_fn=spec.logits_fn,
+        reduce=reduce,
     )
-    return tented, {"method": "tent", **parameter_summary(model), "parameters": names}
+    summary = parameter_summary(model)
+    adaptable = sum(parameter.numel() for parameter in params)
+    summary["adaptable_parameters"] = adaptable
+    summary["fraction"] = (adaptable / summary["total_parameters"]) if summary["total_parameters"] else 0.0
+    return tented, {"method": "tent", **summary, "parameters": names}
 
 
-def _build_optimizer(params: list[nn.Parameter], config: Config) -> torch.optim.Optimizer:
+def build_optimizer(params: list[nn.Parameter], config: Config, lr: float | None = None) -> torch.optim.Optimizer:
+    """Optimizer for the adapted parameters; ``lr`` overrides ``config.adapt.lr``."""
+    lr = config.adapt.lr if lr is None else lr
     if config.adapt.optimizer == "adam":
         return torch.optim.Adam(
             params,
-            lr=config.adapt.lr,
+            lr=lr,
             betas=(config.adapt.beta1, config.adapt.beta2),
             weight_decay=config.adapt.weight_decay,
         )
     return torch.optim.SGD(
         params,
-        lr=config.adapt.lr,
+        lr=lr,
         momentum=config.adapt.momentum,
         weight_decay=config.adapt.weight_decay,
     )
@@ -329,12 +444,19 @@ def _mean(values: list[float]) -> float:
 
 
 __all__ = [
+    "BatchObserver",
     "BenchmarkResult",
     "BenchmarkRow",
     "EvalMetrics",
+    "ScheduleItem",
+    "build_optimizer",
     "evaluate",
     "reset",
+    "resolve_preprocessing",
     "run_benchmark",
+    "run_schedule",
     "save_run",
     "setup_adaptation",
+    "split_dataset",
+    "split_loader",
 ]

@@ -121,10 +121,15 @@ class Config:
         return jsonable(dataclasses.asdict(self))
 
 
+def config_from_dict(data: Any) -> Config:
+    """Build a typed configuration from a plain mapping (for example parsed YAML)."""
+    return _from_dict(Config, data)
+
+
 def load_yaml(path: str | Path) -> Config:
     """Load a plain YAML configuration into typed dataclasses."""
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    return _from_dict(Config, data)
+    return config_from_dict(data)
 
 
 def dump_yaml(config: Config) -> str:
@@ -186,6 +191,7 @@ __all__ = [
     "AdaptConfig",
     "AdaptationMethod",
     "Config",
+    "config_from_dict",
     "DataConfig",
     "IMAGENET_C_WEATHER",
     "OptimizerName",

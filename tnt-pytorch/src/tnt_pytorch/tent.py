@@ -187,6 +187,7 @@ class Tent(nn.Module):
         *,
         logits_fn: Callable[[Any], Tensor] | str | None = None,
         forward_fn: Callable[[nn.Module, Tensor], Any] | None = None,
+        reduce: Callable[[Tensor], Tensor | None] | None = None,
     ) -> None:
         super().__init__()
         if not isinstance(model, nn.Module):
@@ -201,6 +202,7 @@ class Tent(nn.Module):
         self.episodic = episodic
         self.logits_fn = logits_fn
         self.forward_fn = forward_fn
+        self.reduce = reduce
         self.model_state, self.optimizer_state = copy_model_and_optimizer(model, optimizer)
 
     def forward(self, x: Tensor) -> Any:
@@ -214,6 +216,7 @@ class Tent(nn.Module):
                 self.optimizer,
                 logits_fn=self.logits_fn,
                 forward_fn=self.forward_fn,
+                reduce=self.reduce,
             )
         return outputs
 
@@ -229,12 +232,19 @@ def forward_and_adapt(
     *,
     logits_fn: Callable[[Any], Tensor] | str | None = None,
     forward_fn: Callable[[nn.Module, Tensor], Any] | None = None,
+    reduce: Callable[[Tensor], Tensor | None] | None = None,
 ) -> Any:
-    """Forward, minimize batch entropy, update, and return the pre-update output."""
+    """Forward, minimize batch entropy, update, and return the pre-update output.
+
+    ``reduce`` turns the per-sample entropies into the scalar loss (default: the batch mean). It may
+    return ``None`` to skip the backward pass and the optimizer step for this batch.
+    """
     outputs = model(x) if forward_fn is None else forward_fn(model, x)
-    loss = softmax_entropy(extract_logits(outputs, logits_fn), dim=1).mean()
-    loss.backward()
-    optimizer.step()
+    entropy = softmax_entropy(extract_logits(outputs, logits_fn), dim=1)
+    loss = entropy.mean() if reduce is None else reduce(entropy)
+    if loss is not None:
+        loss.backward()
+        optimizer.step()
     optimizer.zero_grad(set_to_none=True)
     return outputs
 
