@@ -52,8 +52,10 @@ def safe_extract(archive: str | Path, destination: str | Path) -> None:
                 linked = (anchor / member.linkname).resolve()
                 if linked != root and root not in linked.parents:
                     raise ValueError(f"unsafe link in archive: {member.name!r} -> {member.linkname!r}")
-        options = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
-        handle.extractall(root, members=members, **options)
+        if hasattr(tarfile, "data_filter"):
+            handle.extractall(root, members=members, filter="data")
+        else:  # Python without extraction filters: the member checks above are the only guard
+            handle.extractall(root, members=members)
 
 
 def download_file(url: str, destination: str | Path, *, chunk_size: int = _CHUNK) -> Path:

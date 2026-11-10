@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -156,8 +156,8 @@ class OrderedSubset(Dataset):
     def __len__(self) -> int:
         return len(self.indices)
 
-    def __getitem__(self, position: int) -> tuple[Tensor, int]:
-        return self.dataset[int(self.indices[position])]
+    def __getitem__(self, index: int) -> tuple[Tensor, int]:
+        return self.dataset[int(self.indices[index])]
 
 
 def build_transform(
@@ -188,14 +188,15 @@ def build_transform(
         raise ValueError(f"unknown normalize {normalize!r}; expected 'imagenet', 'none', or None")
 
     def transform(image: Any) -> Tensor:
-        pil = image if isinstance(image, Image.Image) else Image.fromarray(np.asarray(image, dtype=np.uint8))
+        # torchvision's functional ops accept PIL images but are annotated for tensors only
+        pil: Any = image if isinstance(image, Image.Image) else Image.fromarray(np.asarray(image, dtype=np.uint8))
         native = crop_size is not None and pil.size == (crop_size, crop_size)
         if not (keep_native_size and native):
             if resize_size is not None:
-                pil = tvf.resize(pil, resize_size, interpolation=InterpolationMode.BICUBIC)
+                pil = tvf.resize(pil, [resize_size], interpolation=InterpolationMode.BICUBIC)
             if crop_size is not None:
-                pil = tvf.center_crop(pil, crop_size)
-        tensor = tvf.to_tensor(pil)
+                pil = tvf.center_crop(pil, [crop_size])
+        tensor = tvf.to_tensor(cast(Any, pil))
         if stats is not None:
             tensor = tvf.normalize(tensor, list(stats[0]), list(stats[1]))
         return tensor
