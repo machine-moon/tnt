@@ -1,11 +1,11 @@
 # mobilenetv2: MobileNetV2: edge CNN, BatchNorm throughout (52 layers); its last BatchNorm acts on the 7x7 map, so batch 1 needs no head fix.
-# Shared setup for "Optimizing TENT for Edge Devices" (project_plan_TENT_only.md). Override anything with --set.
+# Shared setup for "How TENT behaves on newer architectures" (TENT as published). Override anything with --set.
 data:
   root: data
   corruptions: [snow, frost, fog, brightness]
   severities: [5]
   num_examples: 10000       # test subset: the first 10,000 images of the seeded order (divisible by 1, 2, 4, 16)
-  skip_examples: 0          # tuning subset (experiment 5c): skip_examples=10000, num_examples=2000
+  skip_examples: 0          # images to skip before the subset (0 = the test subset)
   order: shuffle            # seeded permutation (runtime.seed); 'sequential' is class-sorted on ImageNet-C
   batch_size: 64
   num_workers: 4
@@ -26,14 +26,11 @@ adapt:
   epochs: 1
 runtime:
   device: auto
-  seed: 0                   # keep 0 everywhere: the test and tuning subsets are disjoint for one seed
+  seed: 0                   # keep 0 everywhere (other seeds only for experiment 13): fixes the image order
   deterministic: true
   amp: false
   output_dir: outputs
 experiment:
-  bn_stats: batch           # batch | source | blend (Modification 1, with bn_blend_alpha)
-  bn_blend_alpha: 0.0
-  adapt_every: 1            # Modification 2: update on 1 batch in every k
   freeze_pooled_bn: true    # head fix: BatchNorm after pooling keeps training statistics, not trained
   lr_scale_batch: true
   track_norm: null

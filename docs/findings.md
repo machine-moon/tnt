@@ -29,6 +29,28 @@ and discussion are written from this file rather than from memory or chat logs. 
 
 ---
 
+## Change of plan (2026-11-12, group decision)
+
+- **TENT is studied as published, with no modifications.** The group decided not to modify TENT because
+  of the issues that could arise. Blended statistics (Modification 1), update every k (Modification 2)
+  and Modified TENT are dropped, and so are experiments E5A–E5C. Their code was removed from the
+  `ashwin-LeVIT` branch.
+- **New research question:** how does TENT behave on newer architectures it was not evaluated on, and
+  what causes the differences from its behaviour on ResNet-50? This branch covers LeViT-256; the other
+  models (ResNet-50 baseline, ConvNeXt-Tiny, ViT-B/16) are run by teammates.
+- **Data stays the ImageNet-C weather subset only** (snow, frost, fog, brightness).
+- **Experiments for LeViT in this branch:** E1–E4, E6, E7, plus E8 (learning rate), E9 (gradient size per
+  update), E10 (head-fix ablation); optional E12 (severity sweep), E13 (seed repeats), A (which layers
+  matter). `scripts/plan.py` prints them all.
+- **The head fix stays**, described as model setup: without it TENT cannot run on LeViT at batch 1
+  (PyTorch raises an error) and gives ±1 head features at batch 2. E10 shows what happens without it.
+- **The blended-statistics runs below are exploratory.** They're kept for the record but aren't part of
+  the plan and shouldn't appear in the report's results (at most one sentence in the discussion, flagged
+  as exploratory).
+- **MobileNetV2 is dropped.** Its E1 and E2 results below are kept for the record.
+
+---
+
 ## E1: correctness check (2026-11-11, Ashwin)
 
 Batch 64, 2,048 images per corruption. Command: `python scripts/plan.py --model <model> --only E1 | bash`.
@@ -101,7 +123,7 @@ Accuracy is per 256-image chunk, in stream order. Entropy is the mean prediction
 
 The 16 attention layers frozen in `noattnbn` are `attn.qkv` in all 12 blocks, plus `attn_downsample.kv` and `attn_downsample.q.ln` in the two downsampling blocks.
 
-### Blend on all four corruptions
+### Blend on all four corruptions (exploratory; not part of the plan since 2026-11-12)
 
 Batch 64, 2,048 images per corruption. The run folders keep the `levit_dbg_fog_` prefix but cover all four corruptions.
 
@@ -186,7 +208,10 @@ At batch 64, on both edge models, TENT's benefit comes almost entirely from test
 | Date | Issue | Status |
 |---|---|---|
 | 2026-11-11 | `--set adapt.lr=1e-5` was read as text, because YAML 1.1 needs a decimal point (`1.0e-5`), and validation then crashed | Fixed: exponent numbers in `--set` are parsed as floats, with a test |
-| 2026-11-11 | E5A had no Norm + blend control, so blending's gain would have been credited to TENT | Fixed: `plan.py` adds `e5a_norm_a<alpha>_bs<b>`. `summarize.py` has an "E5A control" table with a gradient-gain column, and Figure 2a draws the control as dashed lines |
-| 2026-11-11 | `matplotlib` isn't in `pyproject.toml`: one test is skipped, and `uv sync` removes it | Open. Workaround: `uv pip install --python .venv matplotlib` |
-| 2026-11-11 | The blended BatchNorm is hand-written (about 3× slower than fused BatchNorm under TENT) | Open. Report it as an implementation cost in E4, or optimize it before E4 |
+| 2026-11-11 | E5A had no Norm + blend control, so blending's gain would have been credited to TENT | Fixed on 2026-11-11, then removed on 2026-11-12 with the modifications |
+| 2026-11-11 | `matplotlib` isn't in `pyproject.toml`: one test is skipped, and `uv sync` removes it | Workaround: run `uv run --no-sync --with matplotlib …` for the plotting script and the tests (in the README). Adding it to `pyproject.toml` needs `uv lock` from a machine that can reach download.pytorch.org |
+| 2026-11-11 | The blended BatchNorm is hand-written (about 3× slower than fused BatchNorm under TENT) | No longer relevant: blending was removed on 2026-11-12 |
 | 2026-11-11 | VM setup: `uv sync` installs CPU PyTorch by default. Use `uv sync --no-default-groups --group cu130 --group dev` and `uv run --no-sync` | Documented here |
+| 2026-11-12 | Gradient size per update (E9) wasn't logged | Added: `experiment.log_gradients: true` records the gradient norm and parameter change of every TENT update via optimizer hooks (`Tent` untouched); written to `metrics.csv` and the predictions files |
+| 2026-11-12 | Macro precision, recall and F1, and the model-size table, weren't computed | Added to `analysis/summarize.py`, from the saved predictions and `results.json` (no reruns needed) |
+| 2026-11-12 | Old run folders from dropped experiments would mix into the summary | Move them aside on the VM: `mkdir -p outputs_old && mv outputs/levit_dbg_* outputs/mobilenetv2_* outputs/levit_e5a_* outputs_old/` |

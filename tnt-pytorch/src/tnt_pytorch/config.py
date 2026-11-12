@@ -28,8 +28,8 @@ class DataConfig:
     severities: tuple[int, ...] = (5, 4, 3, 2, 1)
     num_examples: int | None = None
     # Skip the first N images of the (seeded) order before taking num_examples. The plan's test subset
-    # is skip 0 / 10,000 images and its tuning subset skip 10,000 / 2,000 images: disjoint because both
-    # use the same permutation (same runtime.seed).
+    # is skip 0 / 10,000 images; a held-out subset (e.g. skip 10,000 / 2,000) never overlaps it because
+    # both use the same permutation (same runtime.seed).
     skip_examples: int = 0
     order: Order = "sequential"
     batch_size: int = 64

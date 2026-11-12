@@ -1,8 +1,8 @@
-"""Experiment runner for "Optimizing TENT for Edge Devices" (project_plan_TENT_only.md, section 8).
+"""Experiment runner for "How TENT behaves on newer architectures" (TENT as published, no modifications).
 
 One config in, results out. Three commands:
 
-    # accuracy run (experiments 1, 2, 3, 5, 6): metrics.csv, results.json, per-image predictions
+    # accuracy run (experiments 1-3, 6, 8-13): metrics.csv, results.json, per-image predictions
     python -m tnt_pytorch.experiments run --config cfgs/levit_weather.yaml \\
         --set adapt.method=tent --set data.batch_size=4 --name levit_e3_tent_bs4
     # cost profile (experiment 4): plain inference vs adaptation, phase split, memory split
@@ -16,9 +16,9 @@ optional top-level ``experiment:`` block (``ExperimentConfig``). ``--set a.b=val
 values are parsed as YAML, except that numbers in exponent form (``1e-5``) are always numbers.
 
 Methods (``adapt.method``): ``source`` (no adaptation), ``norm`` (BatchNorm statistics from the test
-batch, no gradient step), ``tent``. The two modifications are ``experiment.bn_stats=blend`` with
-``experiment.bn_blend_alpha`` (Modification 1) and ``experiment.adapt_every`` (Modification 2); Modified
-TENT is both together, with alpha and k chosen on the tuning subset (``scripts/choose_modified.py``).
+batch, no gradient step: TENT's first half) and ``tent``. The ``experiment`` block holds setup and
+logging options only (head fix, which layers are adapted, probes, gradient logging); none of them change
+TENT's loss, statistics or update rule for the layers it adapts.
 """
 
 from __future__ import annotations
@@ -40,26 +40,32 @@ import numpy as np
 import torch
 import yaml
 
-from tnt_pytorch.bn_stats import BN_STATS_MODES, BatchNormPlan, plan_batchnorm
+from tnt_pytorch.bn_stats import BatchNormPlan, plan_batchnorm
 from tnt_pytorch.config import Config, config_from_dict, dump_yaml
 from tnt_pytorch.device import configure_determinism, device_info, move_model, resolve_device, seed_everything, sync
 from tnt_pytorch.device.memory import allocated_memory_mb, peak_memory_mb, reset_peak_memory
 from tnt_pytorch.evaluate import run_schedule, setup_adaptation, split_dataset, split_loader
-from tnt_pytorch.measure import PhaseTimer, StreamRecorder, norm_scale_probe, optimizer_state_mb, tensors_mb
+from tnt_pytorch.measure import (
+    GradientLog,
+    PhaseTimer,
+    StreamRecorder,
+    norm_scale_probe,
+    optimizer_state_mb,
+    tensors_mb,
+)
 from tnt_pytorch.models import ModelSpec, build_model
 from tnt_pytorch.tent import extract_logits
-from tnt_pytorch.tent_variants import IntermittentAdaptation, select_params
+from tnt_pytorch.tent_variants import select_params
 
 METRIC_FIELDS = (
     "run",
     "model",
     "method",
     "variant",
-    "bn_stats",
-    "bn_blend_alpha",
-    "adapt_every",
+    "freeze_pooled_bn",
     "batch_size",
     "lr",
+    "seed",
     "corruption",
     "severity",
     "examples",
@@ -72,6 +78,10 @@ METRIC_FIELDS = (
     "track_norm",
     "probe_first",
     "probe_last",
+    "grad_norm_first",
+    "grad_norm_mean",
+    "grad_norm_max",
+    "update_norm_mean",
     "batches",
     "mean_batch_ms",
     "median_batch_ms",
@@ -88,26 +98,22 @@ class ExperimentConfig:
     """Options on top of ``Config`` for the plan's experiments."""
 
     name: str | None = None
-    # Modification 1: where BatchNorm statistics come from during norm/tent (see ``bn_stats``):
-    # "batch" (TENT default), "source" (training statistics) or "blend" (alpha * training +
-    # (1 - alpha) * batch). alpha = 0 is plain TENT, alpha = 1 is "source".
-    bn_stats: str = "batch"
-    bn_blend_alpha: float = 0.0
-    # Modification 2: adapt on 1 batch in every k and run inference only in between (1 = every batch).
-    adapt_every: int = 1
-    # Head fix: BatchNorm layers that see one value per image (BatchNorm after pooling, LeViT's two
-    # heads) keep their training statistics and are not trained. Required for batch 1 and 2 on LeViT.
+    # Head fix (model setup, not a change to TENT): BatchNorm layers that see one value per image
+    # (BatchNorm after pooling, LeViT's two heads) keep their training statistics and are not trained.
+    # Without it LeViT crashes at batch 1 and gives +-1 features at batch 2. Experiment 10 sets False.
     freeze_pooled_bn: bool = True
-    # Optional (plan 8A, Option B), which layers to adapt: train only normalization layers under these
-    # module-name prefixes (None = all), and never those under frozen_prefixes (e.g. the final norm).
+    # Diagnostic ablations (experiment 11, optional "which layers matter" runs): train only normalization
+    # layers under these module-name prefixes (None = all), and never those under frozen_prefixes.
     trainable_prefixes: tuple[str, ...] | None = None
     frozen_prefixes: tuple[str, ...] = ()
-    # Optional (plan 8A, Option B), stage swap: BatchNorm layers under these prefixes keep training
-    # statistics whatever bn_stats says (run with adapt.method=norm, one stage at a time).
+    # Optional stage swap: BatchNorm layers under these prefixes keep training statistics (run with
+    # adapt.method=norm, one stage at a time).
     bn_source_prefixes: tuple[str, ...] = ()
     # Confidence-shortcut log: record the mean |scale| of this normalization layer after every batch
-    # (e.g. EdgeNeXt's "head.norm", the LayerNorm right before the classifier).
+    # (e.g. ConvNeXt's "head.norm" or ViT's "norm", the LayerNorm right before the classifier).
     track_norm: str | None = None
+    # Experiment 9: log the gradient norm and the parameter change of every TENT update.
+    log_gradients: bool = False
     # Scale lr by batch_size / reference_batch_size (used by the batch-size sweep).
     lr_scale_batch: bool = False
     reference_batch_size: int = 64
@@ -117,14 +123,6 @@ class ExperimentConfig:
     profile_batches: int = 50
 
     def validate(self) -> None:
-        if self.bn_stats not in BN_STATS_MODES:
-            raise ValueError(f"bn_stats must be one of {BN_STATS_MODES}")
-        if not 0.0 <= self.bn_blend_alpha <= 1.0:
-            raise ValueError("bn_blend_alpha must be in [0, 1]")
-        if self.bn_stats != "blend" and self.bn_blend_alpha != 0.0:
-            raise ValueError("bn_blend_alpha only applies with bn_stats=blend")
-        if self.adapt_every < 1:
-            raise ValueError("adapt_every must be at least 1")
         if self.trainable_prefixes is not None and len(self.trainable_prefixes) == 0:
             raise ValueError("trainable_prefixes must be non-empty or None")
         if self.reference_batch_size < 1 or self.warmup_batches < 0:
@@ -134,13 +132,9 @@ class ExperimentConfig:
 
 
 def variant_label(config: Config, exp: ExperimentConfig) -> str:
-    """Short description of the setting, e.g. ``full``, ``blend0.9+every5``, ``norm+src:stages.2``."""
+    """Short description of the setting, e.g. ``full``, ``frozen:norm``, ``norm+src:stages.2``."""
     parts = []
     if config.adapt.method in ("norm", "tent"):
-        if exp.bn_stats == "blend":
-            parts.append(f"blend{exp.bn_blend_alpha:g}")
-        elif exp.bn_stats != "batch":
-            parts.append(f"bn-{exp.bn_stats}")
         if exp.bn_source_prefixes:
             parts.append("src:" + "+".join(exp.bn_source_prefixes))
         if not exp.freeze_pooled_bn:
@@ -151,8 +145,6 @@ def variant_label(config: Config, exp: ExperimentConfig) -> str:
         parts.append("only:" + "+".join(exp.trainable_prefixes))
     if exp.frozen_prefixes:
         parts.append("frozen:" + "+".join(exp.frozen_prefixes))
-    if exp.adapt_every > 1:
-        parts.append(f"every{exp.adapt_every}")
     return "+".join(parts) if parts else "full"
 
 
@@ -171,8 +163,6 @@ def batchnorm_plan(
     side = spec.crop_size or spec.input_size or 224
     return plan_batchnorm(
         model,
-        exp.bn_stats,
-        alpha=exp.bn_blend_alpha,
         freeze_pooled=exp.freeze_pooled_bn,
         source_prefixes=exp.bn_source_prefixes,
         input_shape=(3, side, side),
@@ -199,9 +189,24 @@ def build_runner(
         bn_plan=batchnorm_plan(model, spec, config, exp),
         on_phase=on_phase,
     )
-    if exp.adapt_every > 1 and config.adapt.method == "tent":
-        runner = IntermittentAdaptation(runner, exp.adapt_every)
     return runner, info
+
+
+def model_size(model: torch.nn.Module) -> dict[str, Any]:
+    """Size of the pretrained model and its normalization layers, by type (for the model-size table)."""
+    from tnt_pytorch.tent import NORM_TYPES
+
+    counts: dict[str, int] = {}
+    for module in model.modules():
+        if isinstance(module, NORM_TYPES):
+            kind = type(module).__name__
+            counts[kind] = counts.get(kind, 0) + 1
+    return {
+        "total_parameters": sum(p.numel() for p in model.parameters()),
+        "parameter_mb": tensors_mb(model.parameters()),
+        "norm_layers": sum(counts.values()),
+        "norm_layers_by_type": counts,
+    }
 
 
 def _out_dir(config: Config, run_name: str) -> Path:
@@ -226,13 +231,17 @@ def run_experiment(config: Config, exp: ExperimentConfig, *, name: str | None = 
     model = move_model(model, device)
     batch_size = config.data.batch_size
     lr = scaled_lr(config, exp)
+    size = model_size(model)
     runner, info = build_runner(model, spec, config, exp, lr)
+    info = {**info, "model_size": size}
     label = variant_label(config, exp)
     run_name = name or exp.name or _run_name(spec, label, batch_size)
     out_dir = _out_dir(config, run_name)
     (out_dir / "predictions").mkdir(parents=True, exist_ok=True)
     adapting = config.adapt.method == "tent"
     probe = norm_scale_probe(model, exp.track_norm) if exp.track_norm else None
+    optimizer = _optimizer_of(runner)
+    gradients = GradientLog(optimizer) if exp.log_gradients and adapting and optimizer is not None else None
 
     def observer_factory(dataset: Any) -> StreamRecorder:
         return StreamRecorder(
@@ -241,6 +250,7 @@ def run_experiment(config: Config, exp: ExperimentConfig, *, name: str | None = 
             keep_predictions=exp.save_predictions,
             warmup_batches=exp.warmup_batches,
             probe=probe,
+            gradients=gradients,
         )
 
     rows: list[dict[str, Any]] = []
@@ -255,11 +265,10 @@ def run_experiment(config: Config, exp: ExperimentConfig, *, name: str | None = 
                 "model": spec.name,
                 "method": config.adapt.method,
                 "variant": label,
-                "bn_stats": exp.bn_stats if config.adapt.method != "source" else "",
-                "bn_blend_alpha": exp.bn_blend_alpha if exp.bn_stats == "blend" else "",
-                "adapt_every": exp.adapt_every if adapting else "",
+                "freeze_pooled_bn": exp.freeze_pooled_bn if config.adapt.method != "source" else "",
                 "batch_size": batch_size,
                 "lr": lr if adapting else 0.0,
+                "seed": config.runtime.seed,
                 "corruption": item.corruption,
                 "severity": item.severity,
                 "examples": item.metrics.examples,
@@ -306,8 +315,7 @@ def profile_experiment(config: Config, exp: ExperimentConfig, *, name: str | Non
     1. plain inference: a copy of the pretrained model, eval mode, no gradients (``plain_ms``);
     2. prediction latency: the forward pass as run during adaptation (``adaptive_prediction_ms``);
     3. the whole step including the update (``adapt_total_ms``), split into forward / loss / backward /
-       step for the batches that update. With ``adapt_every > 1`` the total is the mean over all
-       batches, updating or not, which is what sets throughput.
+       step.
     Memory: parameters, trainable parameters, optimizer state, and activations (peak above the memory
     already held when the timed batches start). Timing excludes data loading (batches are preloaded on
     the device), synchronizes the device around every step, skips ``warmup_batches`` and reports the
@@ -373,9 +381,6 @@ def profile_experiment(config: Config, exp: ExperimentConfig, *, name: str | Non
         "model": spec.name,
         "method": config.adapt.method,
         "variant": label,
-        "bn_stats": exp.bn_stats,
-        "bn_blend_alpha": exp.bn_blend_alpha,
-        "adapt_every": exp.adapt_every if adapting else 1,
         "batch_size": config.data.batch_size,
         "corruption": corruption,
         "severity": severity,
@@ -491,7 +496,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tnt_pytorch.experiments")
     sub = parser.add_subparsers(dest="command", required=True)
     for command, help_text in (
-        ("run", "accuracy run (experiments 1, 2, 3, 5, 6)"),
+        ("run", "accuracy run (experiments 1-3, 6, 8-13)"),
         ("profile", "cost profile of one setting (experiment 4)"),
         ("bnstats", "per-layer BatchNorm statistics, forward only (experiment 7)"),
     ):

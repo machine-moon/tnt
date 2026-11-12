@@ -4,11 +4,10 @@
         [--models levit,mobilenetv2,edgenext]
 
 Figure 1  e3_batch_size_sweep.png   accuracy vs batch size, one line per method, one panel per model
-Figure 2a e5a_blend_alpha.png       accuracy vs alpha, one line per batch size, dashed Norm + blend control
-Figure 2b e5b_update_every_k.png    accuracy vs throughput for k = 1, 2, 5, 10, one line per batch size
-Figure 2c e5c_modified_vs_tent.png  accuracy vs throughput: Modified TENT vs plain TENT, per batch size
+Figure 3b e6_stream.png             accuracy and entropy over the batch-64 stream, per corruption (E2)
 Figure 4  e7_bn_statistics.png      per-layer noise (batch vs weather statistics) vs depth, per batch size
-Extra     e6_stream.png             accuracy and collapse over the stream at batch 1 (TENT, Modified TENT)
+Figure 5  e8_learning_rate.png      accuracy vs TENT's learning rate, one line per corruption, Norm dashed
+Extra     e9_gradient_norm.png      size of every TENT update over the stream, one line per corruption
 
 Figure 3 (failure-case images) comes from analysis/qualitative.py. Every figure has a table version in
 ``outputs/summary.md`` (python analysis/summarize.py). Colors are fixed categorical slots in a fixed
@@ -29,7 +28,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from common import (  # noqa: E402
     accuracy_per_window,
-    collapse_per_window,
     has_run,
     load_bn_stats,
     load_metrics,
@@ -40,7 +38,7 @@ from common import (  # noqa: E402
 SURFACE, INK, INK_2, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e6e5e1"
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#7b5cd6"]  # fixed order, never cycled
 MARKERS = ["o", "s", "^", "D", "v"]
-METHODS = (("source", "No adaptation"), ("norm", "Norm"), ("tent", "TENT"), ("modified", "Modified TENT"))
+METHODS = (("source", "No adaptation"), ("norm", "Norm"), ("tent", "TENT"))
 CORRUPTIONS = ("snow", "frost", "fog", "brightness")
 
 
@@ -118,10 +116,6 @@ def accuracy(rows: list[dict[str, Any]], run: str) -> float:
     return 100 * mean(r["accuracy"] for r in rows if r["run"] == run)
 
 
-def throughput(rows: list[dict[str, Any]], run: str) -> float:
-    return mean(r["images_per_s"] for r in rows if r["run"] == run)
-
-
 def fig_batch(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
     """Figure 1: accuracy vs batch size, one panel per model."""
     shown = [m for m in models if runs_matching(rows, rf"^{m}_e3_")]
@@ -149,120 +143,87 @@ def fig_batch(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
     save(fig, out / "e3_batch_size_sweep.png")
 
 
-def fig_alpha(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
-    """Figure 2a: accuracy vs alpha, one line per batch size; alpha 0 is E3's plain TENT. Dashed: the
-    Norm + blend control (no gradient step)."""
-    shown = [m for m in models if runs_matching(rows, rf"^{m}_e5a_")]
-    if not shown:
-        return
-    fig, axes = panels(len(shown))
-    for ax, m in zip(axes, shown):
-        found = runs_matching(rows, rf"^{m}_e5a_a(?P<alpha>[0-9p]+)_bs(?P<batch>\d+)$")
-        by_batch: dict[int, list[tuple[float, float]]] = defaultdict(list)
-        for run, match in found.items():
-            by_batch[int(match["batch"])].append((float(match["alpha"].replace("p", ".")), accuracy(rows, run)))
-        for slot, batch in enumerate(sorted(by_batch)):
-            points = sorted(by_batch[batch])
-            if has_run(rows, f"{m}_e3_tent_bs{batch}"):
-                points = [(0.0, accuracy(rows, f"{m}_e3_tent_bs{batch}")), *points]
-            line(ax, [p[0] for p in points], [p[1] for p in points], slot % len(SERIES), f"batch {batch}")
-            control = sorted(
-                (float(match["alpha"].replace("p", ".")), accuracy(rows, run))
-                for run, match in runs_matching(rows, rf"^{m}_e5a_norm_a(?P<alpha>[0-9p]+)_bs{batch}$").items()
-            )
-            if control:
-                line(
-                    ax,
-                    [c[0] for c in control],
-                    [c[1] for c in control],
-                    slot % len(SERIES),
-                    f"batch {batch}, Norm + blend",
-                    ls="--",
-                    alpha=0.8,
-                )
-        ax.set_xlabel("alpha (weight on training statistics)")
-        ax.set_ylabel("top-1 accuracy (%)")
-        ax.set_title(m, loc="left")
-    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
-    fig.suptitle("Blended BatchNorm statistics (Modification 1)", x=0.01, ha="left", fontsize=10)
-    save(fig, out / "e5a_blend_alpha.png")
-
-
-def fig_k(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
-    """Figure 2b: accuracy vs throughput for update every k, one line per batch size (k = 1 is E3)."""
-    shown = [m for m in models if runs_matching(rows, rf"^{m}_e5b_")]
-    if not shown:
-        return
-    fig, axes = panels(len(shown))
-    for ax, m in zip(axes, shown):
-        found = runs_matching(rows, rf"^{m}_e5b_k(?P<k>\d+)_bs(?P<batch>\d+)$")
-        by_batch: dict[int, list[tuple[int, str]]] = defaultdict(list)
-        for run, match in found.items():
-            by_batch[int(match["batch"])].append((int(match["k"]), run))
-        for slot, batch in enumerate(sorted(by_batch)):
-            entries = sorted(by_batch[batch])
-            if has_run(rows, f"{m}_e3_tent_bs{batch}"):
-                entries = [(1, f"{m}_e3_tent_bs{batch}"), *entries]
-            xs = [throughput(rows, run) for _, run in entries]
-            ys = [accuracy(rows, run) for _, run in entries]
-            line(ax, xs, ys, slot % len(SERIES), f"batch {batch}")
-            for (k, _), x, y in zip(entries, xs, ys):
-                ax.annotate(f"k={k}", (x, y), xytext=(4, 4), textcoords="offset points", fontsize=7, color=INK_2)
-        ax.set_xscale("log")
-        ax.set_xlabel("throughput (images/s, incl. updates)")
-        ax.set_ylabel("top-1 accuracy (%)")
-        ax.set_title(m, loc="left")
-    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
-    fig.suptitle("Update every k batches (Modification 2)", x=0.01, ha="left", fontsize=10)
-    save(fig, out / "e5b_update_every_k.png")
-
-
-def fig_modified(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
-    """Figure 2c: Modified TENT vs plain TENT in accuracy and throughput, at each E3 batch size."""
-    shown = [m for m in models if runs_matching(rows, rf"^{m}_e3_modified_bs")]
-    if not shown:
-        return
-    fig, axes = panels(len(shown))
-    for ax, m in zip(axes, shown):
-        for slot, (method, label) in ((2, ("tent", "TENT")), (3, ("modified", "Modified TENT"))):
-            found = runs_matching(rows, rf"^{m}_e3_{method}_bs(?P<batch>\d+)$")
-            entries = sorted((int(match["batch"]), run) for run, match in found.items())
-            xs = [throughput(rows, run) for _, run in entries]
-            ys = [accuracy(rows, run) for _, run in entries]
-            line(ax, xs, ys, slot, label)
-            for (batch, _), x, y in zip(entries, xs, ys):
-                ax.annotate(f"bs{batch}", (x, y), xytext=(4, -9), textcoords="offset points", fontsize=7, color=INK_2)
-        ax.set_xscale("log")
-        ax.set_xlabel("throughput (images/s, incl. updates)")
-        ax.set_ylabel("top-1 accuracy (%)")
-        ax.set_title(m, loc="left")
-    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
-    fig.suptitle("Modified TENT vs TENT", x=0.01, ha="left", fontsize=10)
-    save(fig, out / "e5c_modified_vs_tent.png")
-
-
 def fig_stream(outputs: Path, rows: list[dict[str, Any]], models: list[str], out: Path, window: int = 500) -> None:
-    """Extra (experiment 6): accuracy and collapse over the stream at batch 1, fog."""
-    shown = [m for m in models if has_run(rows, f"{m}_e3_tent_bs1")]
+    """Figure 3b (experiment 6): accuracy and entropy over the batch-64 stream (E2), one column per
+    corruption; one row of panels per model pair (accuracy on top, entropy below)."""
+    shown = [m for m in models if has_run(rows, f"{m}_e2_tent")]
     if not shown:
         return
-    fig, axes = plt.subplots(2, len(shown), figsize=(3.4 * len(shown), 4.8), squeeze=False)
-    for column, m in enumerate(shown):
-        for slot, (method, label) in ((2, ("tent", "TENT")), (3, ("modified", "Modified TENT"))):
-            data = load_predictions(outputs, f"{m}_e3_{method}_bs1", "fog", 5)
-            if data is None:
-                continue
-            acc = accuracy_per_window(data["labels"], data["preds"], window)
-            collapse = collapse_per_window(data["preds"], window)
-            xs = [window * (i + 1) for i in range(len(acc))]
-            line(axes[0][column], xs, [100 * a for a in acc], slot, label)
-            line(axes[1][column], xs, [100 * c for c in collapse], slot, label)
-        axes[0][column].set_title(f"{m} (fog, batch 1)", loc="left")
-        axes[0][column].set_ylabel(f"accuracy per {window} images (%)")
-        axes[1][column].set_ylabel("most common class (%)")
-        axes[1][column].set_xlabel("images seen")
+    fig, axes = plt.subplots(
+        2 * len(shown), len(CORRUPTIONS), figsize=(3.0 * len(CORRUPTIONS), 4.6 * len(shown)), squeeze=False
+    )
+    for block, m in enumerate(shown):
+        for column, corruption in enumerate(CORRUPTIONS):
+            top, bottom = axes[2 * block][column], axes[2 * block + 1][column]
+            for slot, (method, label) in enumerate(METHODS):
+                data = load_predictions(outputs, f"{m}_e2_{method}", corruption, 5)
+                if data is None:
+                    continue
+                acc = accuracy_per_window(data["labels"], data["preds"], window)
+                ent = [mean(data["entropy"][i : i + window]) for i in range(0, len(acc) * window, window)]
+                xs = [window * (i + 1) for i in range(len(acc))]
+                line(top, xs, [100 * a for a in acc], slot, label, markevery=max(1, len(xs) // 6))
+                line(bottom, xs, ent, slot, label, markevery=max(1, len(xs) // 6))
+            top.set_title(f"{m}: {corruption}", loc="left")
+            bottom.axhline(6.9078, color=INK_2, lw=0.6, ls=":")  # ln 1000: a uniform prediction
+            bottom.set_xlabel("images seen")
+            if column == 0:
+                top.set_ylabel(f"accuracy per {window} images (%)")
+                bottom.set_ylabel("mean entropy (nats)")
     axes[0][-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+    fig.suptitle("Over the stream, batch 64 (dotted: uniform prediction)", x=0.01, ha="left", fontsize=10)
     save(fig, out / "e6_stream.png")
+
+
+def fig_lr(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
+    """Figure 5 (experiment 8): accuracy vs TENT's learning rate, one line per corruption, Norm dashed."""
+    shown = [m for m in models if runs_matching(rows, rf"^{m}_e8_")]
+    if not shown:
+        return
+    fig, axes = panels(len(shown))
+    for ax, m in zip(axes, shown):
+        runs = list(runs_matching(rows, rf"^{m}_e8_"))
+        for slot, corruption in enumerate(CORRUPTIONS):
+            pts = sorted(
+                (r["lr"], 100 * r["accuracy"])
+                for run in runs
+                for r in rows
+                if r["run"] == run and r["corruption"] == corruption
+            )
+            if pts:
+                line(ax, [p[0] for p in pts], [p[1] for p in pts], slot, corruption)
+                norm = [r for r in rows if r["run"] == f"{m}_e2_norm" and r["corruption"] == corruption]
+                if norm:
+                    ax.axhline(100 * norm[0]["accuracy"], color=SERIES[slot], lw=1.0, ls=(0, (4, 3)), alpha=0.8)
+        ax.set_xscale("log")
+        ax.set_xlabel("TENT learning rate (batch 64)")
+        ax.set_ylabel("top-1 accuracy (%)")
+        ax.set_title(m, loc="left")
+    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+    fig.suptitle("Learning-rate sensitivity (dashed: Norm, no update)", x=0.01, ha="left", fontsize=10)
+    save(fig, out / "e8_learning_rate.png")
+
+
+def fig_grad(outputs: Path, rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
+    """Extra (experiment 9): gradient norm of every TENT update over the stream, one line per corruption."""
+    shown = [m for m in models if has_run(rows, f"{m}_e9_tent_grad_bs64")]
+    if not shown:
+        return
+    fig, axes = panels(len(shown))
+    for ax, m in zip(axes, shown):
+        for slot, corruption in enumerate(CORRUPTIONS):
+            data = load_predictions(outputs, f"{m}_e9_tent_grad_bs64", corruption, 5)
+            if data is None or "grad_norm" not in data:
+                continue
+            ys = list(data["grad_norm"])
+            line(ax, list(range(1, len(ys) + 1)), ys, slot, corruption, markevery=max(1, len(ys) // 8))
+        ax.set_yscale("log")
+        ax.set_xlabel("update (batch of 64)")
+        ax.set_ylabel("gradient norm (adapted parameters)")
+        ax.set_title(m, loc="left")
+    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+    fig.suptitle("Size of TENT's updates over the stream", x=0.01, ha="left", fontsize=10)
+    save(fig, out / "e9_gradient_norm.png")
 
 
 def fig_bn(outputs: Path, models: list[str], out: Path) -> None:
@@ -306,11 +267,10 @@ def main() -> int:
     style()
     out = args.outputs / "figures"
     fig_batch(rows, models, out)
-    fig_alpha(rows, models, out)
-    fig_k(rows, models, out)
-    fig_modified(rows, models, out)
     fig_stream(args.outputs, rows, models, out)
     fig_bn(args.outputs, models, out)
+    fig_lr(rows, models, out)
+    fig_grad(args.outputs, rows, models, out)
     return 0
 
 

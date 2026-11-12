@@ -1,5 +1,5 @@
 """Measurement helpers: a ``BatchObserver`` for cost, predictions, collapse and the confidence-shortcut
-log, per-phase timing, and memory accounting."""
+log, TENT's update size (experiment 9), per-phase timing, and memory accounting."""
 
 from __future__ import annotations
 
@@ -15,6 +15,47 @@ from torch import Tensor, nn
 from tnt_pytorch.device import sync
 from tnt_pytorch.device.memory import allocated_memory_mb, peak_memory_mb, reset_peak_memory
 from tnt_pytorch.tent import NORM_TYPES, softmax_entropy
+
+
+class GradientLog:
+    """Size of every TENT update (experiment 9), from optimizer hooks, so ``Tent`` itself is untouched.
+
+    Before each ``optimizer.step()`` it records the L2 norm of the gradient over all adapted parameters
+    (``grad_norm``); after the step, the L2 norm of how far those parameters moved (``update_norm``).
+    Each norm costs one device sync per update, so it is off unless ``experiment.log_gradients`` is set.
+    """
+
+    def __init__(self, optimizer: torch.optim.Optimizer) -> None:
+        self.optimizer = optimizer
+        self.grad_norms: list[float] = []
+        self.update_norms: list[float] = []
+        self._before: list[Tensor] = []
+        self._handles = [
+            optimizer.register_step_pre_hook(self._pre),
+            optimizer.register_step_post_hook(self._post),
+        ]
+
+    def _params(self) -> list[Tensor]:
+        return [p for group in self.optimizer.param_groups for p in group["params"]]
+
+    def _pre(self, *_args: Any) -> None:
+        params = self._params()
+        grads = [p.grad.detach().float().flatten() for p in params if p.grad is not None]
+        self.grad_norms.append(float(torch.linalg.vector_norm(torch.cat(grads)).item()) if grads else 0.0)
+        self._before = [p.detach().clone() for p in params]
+
+    def _post(self, *_args: Any) -> None:
+        params = self._params()
+        moved = [(p.detach() - b).float().flatten() for p, b in zip(params, self._before)]
+        self.update_norms.append(float(torch.linalg.vector_norm(torch.cat(moved)).item()) if moved else 0.0)
+        self._before = []
+
+    def clear(self) -> None:
+        self.grad_norms, self.update_norms, self._before = [], [], []
+
+    def remove(self) -> None:
+        for handle in self._handles:
+            handle.remove()
 
 
 class StreamRecorder:
@@ -34,8 +75,10 @@ class StreamRecorder:
         keep_predictions: bool = True,
         warmup_batches: int = 10,
         probe: Callable[[], float] | None = None,
+        gradients: GradientLog | None = None,
     ) -> None:
         self.device = device
+        self.gradients = gradients
         self.dataset_indices = dataset_indices
         self.keep_predictions = keep_predictions
         self.warmup_batches = warmup_batches
@@ -61,6 +104,8 @@ class StreamRecorder:
 
     def begin(self) -> None:
         self._clear()
+        if self.gradients is not None:
+            self.gradients.clear()
         reset_peak_memory(self.device)
         self.baseline_mb = allocated_memory_mb(self.device)
 
@@ -106,6 +151,18 @@ class StreamRecorder:
             "mean_confidence": self.confidence_sum / seen if seen else 0.0,
             "probe_first": self.probes[0] if self.probes else float("nan"),
             "probe_last": self.probes[-1] if self.probes else float("nan"),
+            **self._gradient_summary(),
+        }
+
+    def _gradient_summary(self) -> dict[str, float]:
+        grads = self.gradients.grad_norms if self.gradients is not None else []
+        updates = self.gradients.update_norms if self.gradients is not None else []
+        nan = float("nan")
+        return {
+            "grad_norm_first": grads[0] if grads else nan,
+            "grad_norm_mean": statistics.fmean(grads) if grads else nan,
+            "grad_norm_max": max(grads) if grads else nan,
+            "update_norm_mean": statistics.fmean(updates) if updates else nan,
         }
 
     def predictions(self) -> dict[str, np.ndarray] | None:
@@ -115,6 +172,11 @@ class StreamRecorder:
         if self.probes:
             # one value per batch; batch b covers images sum(counts[:b]) .. sum(counts[:b+1])
             out["probe_per_batch"] = np.asarray(self.probes, dtype=np.float64)
+            out["batch_sizes"] = np.asarray(self.counts, dtype=np.int64)
+        if self.gradients is not None and self.gradients.grad_norms:
+            # one value per update (one update per batch for TENT with steps=1)
+            out["grad_norm"] = np.asarray(self.gradients.grad_norms, dtype=np.float64)
+            out["update_norm"] = np.asarray(self.gradients.update_norms, dtype=np.float64)
             out["batch_sizes"] = np.asarray(self.counts, dtype=np.int64)
         return out
 
@@ -187,6 +249,7 @@ def optimizer_state_mb(optimizer: torch.optim.Optimizer | None) -> float:
 
 __all__ = [
     "PHASES",
+    "GradientLog",
     "PhaseTimer",
     "StreamRecorder",
     "norm_scale_probe",

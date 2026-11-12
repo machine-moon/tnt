@@ -20,7 +20,13 @@ from tnt_pytorch.models import ModelConfig
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
 sys.path.insert(0, str(ROOT / "scripts"))
-from common import accuracy_per_window, collapse_per_window, expected_calibration_error  # noqa: E402
+from common import (  # noqa: E402
+    accuracy_per_window,
+    classification_metrics,
+    collapse_per_window,
+    expected_calibration_error,
+    stream_windows,
+)
 
 
 def _plan(*args: str) -> str:
@@ -40,6 +46,20 @@ def test_ece_and_stream_windows() -> None:
     preds = np.array([0, 1, 2, 3, 0, 0, 0, 0])
     assert collapse_per_window(preds, window=4) == [0.25, 1.0]
     assert accuracy_per_window(np.zeros(8), preds, window=4) == [0.25, 1.0]
+    assert stream_windows(np.arange(8), window=4) == [1.5, 5.5]
+
+
+def test_macro_precision_recall_f1() -> None:
+    labels = np.array([0, 0, 1, 1, 2, 2])
+    perfect = classification_metrics(labels, labels)
+    assert perfect == {"accuracy": 1.0, "macro_precision": 1.0, "macro_recall": 1.0, "macro_f1": 1.0}
+    collapsed = classification_metrics(labels, np.zeros(6, dtype=int))  # everything predicted as class 0
+    assert collapsed["accuracy"] == pytest.approx(1 / 3)
+    assert collapsed["macro_recall"] == pytest.approx(1 / 3)  # class 0 fully found, classes 1 and 2 never
+    assert collapsed["macro_precision"] == pytest.approx((2 / 6) / 3)  # only class 0 is predicted, 2 of 6 right
+    p, r = collapsed["macro_precision"], collapsed["macro_recall"]
+    assert collapsed["macro_f1"] == pytest.approx((2 * (1 / 3) * 1 / (1 / 3 + 1)) / 3)
+    assert p < r
 
 
 def test_per_image_moments_handle_maps_and_flattened_tokens() -> None:
@@ -84,29 +104,32 @@ def test_plan_prints_runs_for_every_model() -> None:
     levit = _plan("--model", "levit")
     for expected in (
         "levit_e1_norm",
+        "levit_e2_source",
         "levit_e3_tent_bs1",
         "levit_e4_tent_bs64",
-        "levit_e5a_a0p95_bs4",
-        "levit_e5a_norm_a0p95_bs4",
         "levit_e7_bnstats",
+        "levit_e8_tent_lr1e-05",
+        "levit_e8_tent_lr0p001",
+        "adapt.lr=0.00001",
+        "levit_e9_tent_grad_bs64",
+        "experiment.log_gradients=true",
+        "levit_e10_tent_nofix_bs2",
+        "experiment.freeze_pooled_bn=false",
     ):
-        assert expected in levit
-    assert "levit_e5c_a0p8_k5_bs1" in levit and "data.skip_examples=10000" in levit
-    assert "levit_e3_modified" not in levit and "added once E5C is done" in levit
+        assert expected in levit, expected
+    assert "levit_e10_tent_nofix_bs1" not in levit and "batch 1 is not run" in levit
+    assert "levit_e11" not in levit and "levit_e12" not in levit and "levit_e13" not in levit  # E11: LayerNorm only
+    for gone in ("e5a", "e5b", "e5c", "modified", "blend", "adapt_every", "skip_examples"):
+        assert gone not in levit, gone
     assert " profile " in levit and " bnstats " in levit
-    edgenext = _plan("--model", "edgenext")
-    assert "edgenext_e3_tent_bs1" in edgenext and "edgenext_e3_norm" not in edgenext
-    assert "edgenext_e5a" not in edgenext and "edgenext_e7" not in edgenext
-    assert "edgenext_e5c_a0_k10_bs4" in edgenext
-    modified = _plan(
-        "--model", "levit", "--only", "E3", "--modified-only", "--modified-alpha", "0.9", "--modified-k", "5"
-    )
-    assert "levit_e3_modified_bs1" in modified and "levit_e3_tent" not in modified
-    assert "experiment.bn_blend_alpha=0.9" in modified and "experiment.adapt_every=5" in modified
-    option_b = _plan("--model", "mobilenetv2", "--only", "B")
-    assert "mobilenetv2_b_swap_blocks6_bs1" in option_b and "mobilenetv2_b_layers_nofinal_bs4" in option_b
+    optional = _plan("--model", "levit", "--only", "E12,E13,A")
+    assert "levit_e12_tent_s3" in optional and "data.severities=[3]" in optional
+    assert "levit_e13_norm_seed2" in optional and "runtime.seed=2" in optional
+    assert "levit_a_swap_stages2_bs1" in optional and "levit_a_layers_first_bs4" in optional
     vitb = _plan("--model", "vitb")
-    assert "OPTIONAL" in vitb and "vitb_e2_tent" in vitb and "vitb_e2_norm" not in vitb
+    assert "vitb_e2_tent" in vitb and "vitb_e2_norm" not in vitb and "vitb_e7" not in vitb
+    assert "vitb_e11_tent_nofinal_bs4" in vitb and "experiment.frozen_prefixes=[norm]" in vitb
+    assert "experiment.track_norm=norm" in vitb and "vitb_e10" not in vitb
     shim = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "levit_plan.py"), "--only", "E4", "--runner", "python"],
         capture_output=True,
@@ -132,15 +155,6 @@ def test_model_configs_load_with_pinned_tags() -> None:
     assert not (ROOT / "cfgs" / "resnet50_weather.yaml").exists()
 
 
-def test_choose_modified_picks_the_cheapest_setting_within_tolerance(tmp_path: Path) -> None:
-    import choose_modified
-
-    found = {(0.0, 1): [0.30], (0.9, 1): [0.40], (0.9, 2): [0.398], (0.9, 5): [0.395], (0.9, 10): [0.35]}
-    alpha, k, _ = choose_modified.choose(found, tolerance=0.01)
-    assert (alpha, k) == (0.9, 5)
-    assert choose_modified.choose(found, tolerance=0.0)[1] == 1
-
-
 def test_summary_builds_from_real_runs(tmp_path: Path) -> None:
     outputs = tmp_path / "outputs"
     for name, method, exp in (
@@ -148,11 +162,24 @@ def test_summary_builds_from_real_runs(tmp_path: Path) -> None:
         ("tiny_e2_norm", "norm", ExperimentConfig()),
         ("tiny_e2_tent", "tent", ExperimentConfig()),
         ("tiny_e3_tent_bs1", "tent", ExperimentConfig(track_norm="features.4")),
-        ("tiny_e5b_k2_bs1", "tent", ExperimentConfig(adapt_every=2)),
+        ("tiny_e8_tent_lr1e-05", "tent", ExperimentConfig()),
+        ("tiny_e9_tent_grad_bs64", "tent", ExperimentConfig(log_gradients=True)),
+        ("tiny_e10_tent_nofix_bs1", "tent", ExperimentConfig(freeze_pooled_bn=False)),
+        (
+            "tiny_e11_tent_nofinal_bs1",
+            "tent",
+            ExperimentConfig(frozen_prefixes=("features.4",), track_norm="features.4"),
+        ),
+        ("tiny_e12_tent_s5", "tent", ExperimentConfig()),
+        ("tiny_e13_tent_seed2", "tent", ExperimentConfig()),
     ):
         config = _tiny_config(tmp_path / name, batch_size=1 if "bs1" in name else 8)
         config.adapt.method = method
         config.runtime.output_dir = outputs
+        if "lr1e-05" in name:
+            config.adapt.lr = 1e-5
+        if "seed2" in name:
+            config.runtime.seed = 2
         run_experiment(config, exp, name=name)
     out = subprocess.run(
         [sys.executable, str(ROOT / "analysis" / "summarize.py"), "--outputs", str(outputs), "--models", "tiny"],
@@ -163,6 +190,12 @@ def test_summary_builds_from_real_runs(tmp_path: Path) -> None:
     ).stdout
     assert "## E2 Main comparison" in out and "| tiny | TENT |" in out
     assert "Confidence shortcut" in out and "features.4" in out
+    for heading in ("Classification metrics", "Model size", "E8 Learning-rate", "E9 Gradient", "E10 Head-fix"):
+        assert heading in out, heading
+    assert "| tiny | 1e-05 |" in out  # E8 row
+    assert "No E9 runs" not in out and "No E10 runs" not in out and "No E11 runs" not in out
+    assert "| tiny | TENT | 2 |" in out  # E13: seeds 0 (E2) and 2
+    assert "E5" not in out and "Modified" not in out
     assert (outputs / "summary.md").is_file()
     pytest.importorskip("matplotlib")
     subprocess.run(
@@ -170,7 +203,8 @@ def test_summary_builds_from_real_runs(tmp_path: Path) -> None:
         check=True,
         cwd=ROOT,
     )
-    assert (outputs / "figures" / "e5b_update_every_k.png").is_file()
+    for figure in ("e3_batch_size_sweep", "e6_stream", "e8_learning_rate", "e9_gradient_norm"):
+        assert (outputs / "figures" / f"{figure}.png").is_file(), figure
 
 
 def test_tokens_bn_model_runs_through_the_analysis_hooks() -> None:

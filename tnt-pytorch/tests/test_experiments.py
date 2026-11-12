@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 from torch import nn
 
 from tests.helpers import write_imagenet_c
@@ -76,11 +77,10 @@ def test_collapse_rate_is_the_share_of_the_most_common_prediction(tmp_path: Path
 
 def test_saved_config_can_be_reloaded(tmp_path: Path) -> None:
     config = _config(tmp_path)
-    exp = ExperimentConfig(bn_stats="blend", bn_blend_alpha=0.8, adapt_every=2, frozen_prefixes=("features.4",))
+    exp = ExperimentConfig(freeze_pooled_bn=False, log_gradients=True, frozen_prefixes=("features.4",))
     out = run_experiment(config, exp)["out_dir"]
     reloaded, reloaded_exp = load_experiment(out / "config.yaml")
-    assert reloaded_exp.bn_stats == "blend" and reloaded_exp.bn_blend_alpha == 0.8
-    assert reloaded_exp.adapt_every == 2
+    assert reloaded_exp.freeze_pooled_bn is False and reloaded_exp.log_gradients is True
     assert reloaded_exp.frozen_prefixes == ("features.4",)
     assert reloaded.adapt.method == "tent"
 
@@ -166,35 +166,29 @@ def test_overrides_and_unknown_fields(tmp_path: Path) -> None:
             "data.batch_size=8",
             "data.skip_examples=10000",
             "experiment.bn_source_prefixes=[a, b]",
-            "experiment.bn_stats=blend",
-            "experiment.bn_blend_alpha=0.95",
+            "experiment.log_gradients=true",
         ],
     )
     assert config.adapt.method == "norm" and config.data.batch_size == 8 and config.data.skip_examples == 10000
-    assert exp.bn_source_prefixes == ("a", "b") and exp.bn_blend_alpha == 0.95
+    assert exp.bn_source_prefixes == ("a", "b") and exp.log_gradients is True
     for raw, expected in (("1e-5", 1e-5), ("2.5E-4", 2.5e-4), ("0.00005", 5e-5)):
         assert load_experiment(path, [f"adapt.lr={raw}"])[0].adapt.lr == expected  # YAML alone reads 1e-5 as text
     with pytest.raises(ValueError, match="unknown experiment"):
         load_experiment(path, ["experiment.objective=come"])  # removed with the COME plan
+    with pytest.raises(ValueError, match="unknown experiment"):
+        load_experiment(path, ["experiment.bn_blend_alpha=0.9"])  # removed with the modifications
     with pytest.raises(ValueError, match="key=value"):
         load_experiment(path, ["justakey"])
 
 
 def test_validation_and_labels(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="only applies"):
-        ExperimentConfig(bn_blend_alpha=0.5).validate()
-    with pytest.raises(ValueError, match="bn_blend_alpha"):
-        ExperimentConfig(bn_stats="blend", bn_blend_alpha=1.5).validate()
-    with pytest.raises(ValueError, match="bn_stats"):
-        ExperimentConfig(bn_stats="ema").validate()
-    with pytest.raises(ValueError, match="adapt_every"):
-        ExperimentConfig(adapt_every=0).validate()
+    with pytest.raises(ValueError, match="trainable_prefixes"):
+        ExperimentConfig(trainable_prefixes=()).validate()
+    with pytest.raises(ValueError, match="profile_batches"):
+        ExperimentConfig(profile_batches=0).validate()
     config = _config(tmp_path)
     assert variant_label(config, ExperimentConfig()) == "full"
-    assert (
-        variant_label(config, ExperimentConfig(bn_stats="blend", bn_blend_alpha=0.9, adapt_every=5))
-        == "blend0.9+every5"
-    )
+    assert variant_label(config, ExperimentConfig(frozen_prefixes=("norm",))) == "frozen:norm"
     config.adapt.method = "norm"
     assert variant_label(config, ExperimentConfig(bn_source_prefixes=("stages.2",))) == "norm+src:stages.2"
 
@@ -230,16 +224,37 @@ def test_empty_stream_is_an_error_not_a_zero_accuracy_result(tmp_path: Path) -> 
         run_experiment(config, ExperimentConfig())
 
 
-def test_adapt_every_skips_updates_between_adapting_batches(tmp_path: Path) -> None:
-    every = run_experiment(_config(tmp_path / "e"), ExperimentConfig(adapt_every=4, track_norm="features.4"))
-    always = run_experiment(_config(tmp_path / "a"), ExperimentConfig(track_norm="features.4"))
-    assert every["rows"][0]["variant"] == "every4"
-    trace_every = np.load(every["out_dir"] / "predictions" / "fog_s5.npz")["probe_per_batch"]
-    trace_always = np.load(always["out_dir"] / "predictions" / "fog_s5.npz")["probe_per_batch"]
-    assert len(trace_every) == len(trace_always) == 4
-    # 4 batches, k = 4: only the first batch updates, so the scale stops moving after it
-    assert np.allclose(trace_every, trace_every[0])
-    assert not np.allclose(trace_always, trace_always[0])
+def test_gradient_log_records_every_update_and_matches_a_manual_step(tmp_path: Path) -> None:
+    logged = run_experiment(_config(tmp_path / "g"), ExperimentConfig(log_gradients=True))
+    plain = run_experiment(_config(tmp_path / "p"), ExperimentConfig())
+    row = logged["rows"][0]
+    saved = np.load(logged["out_dir"] / "predictions" / "fog_s5.npz")
+    assert len(saved["grad_norm"]) == len(saved["update_norm"]) == len(saved["batch_sizes"]) == 4
+    assert (saved["grad_norm"] > 0).all() and (saved["update_norm"] > 0).all()
+    assert row["grad_norm_first"] == pytest.approx(saved["grad_norm"][0])
+    assert row["grad_norm_max"] == pytest.approx(saved["grad_norm"].max())
+    # logging only observes: predictions are identical with and without it
+    assert np.array_equal(saved["preds"], np.load(plain["out_dir"] / "predictions" / "fog_s5.npz")["preds"])
+    assert math.isnan(plain["rows"][0]["grad_norm_mean"])
+    # source and norm have no updates to log
+    source = run_experiment(_config(tmp_path / "s", method="source"), ExperimentConfig(log_gradients=True))
+    assert math.isnan(source["rows"][0]["grad_norm_mean"])
+
+
+def test_gradient_log_first_step_matches_the_gradient_norm() -> None:
+    """The first update of plain SGD (no momentum history yet) moves the parameters by lr * |grad|."""
+    from tnt_pytorch.measure import GradientLog
+    from tnt_pytorch.tent import Tent
+
+    torch.manual_seed(0)
+    model = configure_model(nn.Sequential(nn.Linear(4, 6), nn.BatchNorm1d(6), nn.Linear(6, 3)))
+    params, _ = collect_params(model)
+    optimizer = torch.optim.SGD(params, lr=0.1, momentum=0.9)
+    log = GradientLog(optimizer)
+    Tent(model, optimizer)(torch.randn(8, 4))
+    assert len(log.grad_norms) == 1
+    assert log.update_norms[0] == pytest.approx(0.1 * log.grad_norms[0], rel=1e-5)
+    log.remove()
 
 
 def test_track_norm_logs_the_scale_and_rejects_non_norm_layers(tmp_path: Path) -> None:

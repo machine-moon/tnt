@@ -1,23 +1,17 @@
-"""TENT modifications that wrap or configure ``Tent``; none of the TENT update logic is repeated here.
+"""Which normalization layers TENT adapts: a diagnostic ablation on top of ``Tent``; none of the TENT
+update logic is repeated here.
 
-* ``IntermittentAdaptation`` (Modification 2): adapt on 1 batch in every ``every`` and run plain
-  inference on the batches in between (cheaper, at some cost in accuracy).
-* ``restrict_trainable`` / ``select_params`` (optional "which layers to adapt" test): train only the
-  normalization layers under some module-name prefixes, or all except some. The other normalization
-  layers behave as before in the forward pass but are not updated, so autograd stops at the earliest
-  trainable layer.
-
-Modification 1 (blended BatchNorm statistics) lives in ``bn_stats`` because it changes where the
-statistics come from, not the update.
+``restrict_trainable`` / ``select_params`` train only the normalization layers under some module-name
+prefixes, or all except some (experiment 11 freezes the final norm before the classifier; the optional
+"which layers matter" runs adapt one stage at a time). The other normalization layers behave as before
+in the forward pass but are not updated, so autograd stops at the earliest trainable layer.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any
 
-import torch
-from torch import Tensor, nn
+from torch import nn
 
 from tnt_pytorch.tent import collect_params
 
@@ -79,43 +73,4 @@ def select_params(
     return lambda model: restrict_trainable(model, include, exclude)
 
 
-class IntermittentAdaptation(nn.Module):
-    """Adapt on every ``every``-th batch (the 1st, then every ``every`` after); plain inference otherwise.
-
-    Wraps a ``Tent``-style module: ``reset()`` is passed through and also restarts the batch counter, so
-    an episodic evaluation behaves the same whether or not the wrapper is present. The skipped batches
-    still run the adapted model (same normalization statistics), only without the backward pass and
-    the optimizer step.
-    """
-
-    def __init__(self, adapted: nn.Module, every: int) -> None:
-        super().__init__()
-        if every < 1:
-            raise ValueError("every must be at least 1")
-        self.adapted = adapted
-        self.every = every
-        self.counter = 0
-
-    @property
-    def model(self) -> nn.Module:
-        inner = getattr(self.adapted, "model", None)
-        if not isinstance(inner, nn.Module):
-            raise TypeError("the wrapped module has no .model to run plain inference with")
-        return inner
-
-    def forward(self, x: Tensor) -> Any:
-        due = self.counter % self.every == 0
-        self.counter += 1
-        if due:
-            return self.adapted(x)
-        with torch.no_grad():
-            return self.model(x)
-
-    def reset(self) -> None:
-        self.counter = 0
-        reset = getattr(self.adapted, "reset", None)
-        if callable(reset):
-            reset()
-
-
-__all__ = ["IntermittentAdaptation", "restrict_trainable", "select_params"]
+__all__ = ["restrict_trainable", "select_params"]

@@ -16,13 +16,17 @@ FLOATS = (
     "mean_confidence",
     "probe_first",
     "probe_last",
+    "grad_norm_first",
+    "grad_norm_mean",
+    "grad_norm_max",
+    "update_norm_mean",
     "mean_batch_ms",
     "median_batch_ms",
     "images_per_s",
     "peak_memory_mb",
     "baseline_memory_mb",
 )
-INTS = ("batch_size", "severity", "examples", "skip_examples", "batches", "trainable_params")
+INTS = ("batch_size", "severity", "seed", "examples", "skip_examples", "batches", "trainable_params")
 
 
 def _number(value: str, kind: type) -> Any:
@@ -43,8 +47,6 @@ def load_metrics(outputs: str | Path) -> list[dict[str, Any]]:
                 for key in INTS:
                     if key in row:
                         row[key] = _number(row[key], int)
-                row["bn_blend_alpha"] = _number(row.get("bn_blend_alpha", ""), float)
-                row["adapt_every"] = _number(row.get("adapt_every", ""), int)
                 rows.append(row)
     return rows
 
@@ -81,7 +83,7 @@ def load_profiles(outputs: str | Path) -> list[dict[str, Any]]:
         with path.open(newline="", encoding="utf-8") as handle:
             for row in csv.DictReader(handle):
                 for key, value in list(row.items()):
-                    if key in ("run", "model", "method", "variant", "corruption", "bn_stats"):
+                    if key in ("run", "model", "method", "variant", "corruption"):
                         continue
                     try:
                         row[key] = float(value)
@@ -89,6 +91,14 @@ def load_profiles(outputs: str | Path) -> list[dict[str, Any]]:
                         pass
                 rows.append(row)
     return rows
+
+
+def load_results(outputs: str | Path, run: str) -> dict[str, Any] | None:
+    """A run's ``results.json`` (settings, adaptation info and the model-size block), or None."""
+    import json
+
+    path = Path(outputs) / run / "results.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
 # --- per-layer BatchNorm statistics (``bnstats`` command, experiment 7) ---------------------------
@@ -143,6 +153,45 @@ def accuracy_per_window(labels: Any, preds: Any, window: int = 500) -> list[floa
 
     correct = np.asarray(labels) == np.asarray(preds)
     return [float(correct[start : start + window].mean()) for start in range(0, len(correct) - window + 1, window)]
+
+
+def classification_metrics(labels: Any, preds: Any) -> dict[str, float]:
+    """Top-1 accuracy and macro precision, recall and F1.
+
+    Macro = computed per class, then averaged over every class that appears in the labels or the
+    predictions (a class that is predicted but never present gets precision 0, which is how a collapse
+    onto a few classes lowers macro precision). Classes with no predictions get precision 0.
+    """
+    import numpy as np
+
+    labels, preds = np.asarray(labels), np.asarray(preds)
+    if labels.size == 0:
+        nan = float("nan")
+        return {"accuracy": nan, "macro_precision": nan, "macro_recall": nan, "macro_f1": nan}
+    classes = np.union1d(labels, preds)
+    precision, recall, f1 = [], [], []
+    for c in classes:
+        tp = float(np.sum((preds == c) & (labels == c)))
+        predicted, actual = float(np.sum(preds == c)), float(np.sum(labels == c))
+        p = tp / predicted if predicted else 0.0
+        r = tp / actual if actual else 0.0
+        precision.append(p)
+        recall.append(r)
+        f1.append(2 * p * r / (p + r) if p + r else 0.0)
+    return {
+        "accuracy": float(np.mean(labels == preds)),
+        "macro_precision": float(np.mean(precision)),
+        "macro_recall": float(np.mean(recall)),
+        "macro_f1": float(np.mean(f1)),
+    }
+
+
+def stream_windows(values: Any, window: int = 500) -> list[float]:
+    """Mean of ``values`` (per-image correctness, entropy, ...) in consecutive windows of the stream."""
+    import numpy as np
+
+    values = np.asarray(values, dtype=float)
+    return [float(values[start : start + window].mean()) for start in range(0, len(values) - window + 1, window)]
 
 
 def expected_calibration_error(confidence: Any, correct: Any, bins: int = 15) -> float:

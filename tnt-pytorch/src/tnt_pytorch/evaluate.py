@@ -334,9 +334,10 @@ def setup_adaptation(
 
     Tent-only hooks: ``lr`` overrides ``config.adapt.lr``; ``select_params(model)`` returns the subset of
     normalization parameters to train (it must freeze the rest); ``on_phase`` is Tent's timing hook.
-    ``bn_plan`` (norm and tent) sets where BatchNorm statistics come from; build it with
-    ``plan_batchnorm`` on the pretrained model before calling this. BatchNorm layers the plan keeps on
-    training statistics because they see one value per image (the head fix) are not trained either.
+    ``bn_plan`` (norm and tent) lists the BatchNorm layers that keep their training statistics (the head
+    fix, the optional stage swap); build it with ``plan_batchnorm`` on the pretrained model before calling
+    this. BatchNorm layers kept on training statistics because they see one value per image (the head
+    fix) are not trained either.
     """
     if config.adapt.method == "source":
         model.eval()
