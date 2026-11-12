@@ -172,6 +172,8 @@ def test_overrides_and_unknown_fields(tmp_path: Path) -> None:
     )
     assert config.adapt.method == "norm" and config.data.batch_size == 8 and config.data.skip_examples == 10000
     assert exp.bn_source_prefixes == ("a", "b") and exp.bn_blend_alpha == 0.95
+    for raw, expected in (("1e-5", 1e-5), ("2.5E-4", 2.5e-4), ("0.00005", 5e-5)):
+        assert load_experiment(path, [f"adapt.lr={raw}"])[0].adapt.lr == expected  # YAML alone reads 1e-5 as text
     with pytest.raises(ValueError, match="unknown experiment"):
         load_experiment(path, ["experiment.objective=come"])  # removed with the COME plan
     with pytest.raises(ValueError, match="key=value"):

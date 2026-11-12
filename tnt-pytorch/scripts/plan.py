@@ -15,7 +15,7 @@ Experiment IDs follow project_plan_TENT_only.md, section 8:
        depend on batch size: E2's run is reused)
   E4   cost profile (`profile` command) of each method at batch 1 and 64
   E5A  blended statistics: TENT with alpha 0.5, 0.8, 0.95, 1 at batch 1, 4, 16 (BatchNorm models;
-       alpha 0 is E3's TENT)
+       alpha 0 is E3's TENT), each with a Norm + blend control (same statistics, no gradient step)
   E5B  update every k: TENT with k = 2, 5, 10 at batch 1, 4, 16 (k = 1 is E3's TENT)
   E5C  choose Modified TENT on the TUNING subset: alpha x k grid at batch 1 and 4. Then run
        `python scripts/choose_modified.py --model <model>` and pass its --modified-alpha / --modified-k
@@ -209,16 +209,20 @@ def main() -> int:
     if plan.has_batchnorm:
         for value in floats(args.alphas):
             for batch in small:
+                blend = ["experiment.bn_stats=blend", f"experiment.bn_blend_alpha={value}", f"data.batch_size={batch}"]
                 add(
                     "E5A",
                     f"TENT + blended statistics, alpha {value:g}, batch {batch}",
                     f"e5a_a{tag(value)}_bs{batch}",
-                    [
-                        *tent,
-                        "experiment.bn_stats=blend",
-                        f"experiment.bn_blend_alpha={value}",
-                        f"data.batch_size={batch}",
-                    ],
+                    [*tent, *blend],
+                )
+                # Control: the same blend with no gradient step. Without it, the gain from blending alone
+                # would be credited to TENT's update.
+                add(
+                    "E5A",
+                    f"control: Norm + blended statistics (no update), alpha {value:g}, batch {batch}",
+                    f"e5a_norm_a{tag(value)}_bs{batch}",
+                    [*norm, *blend],
                 )
     else:
         note("E5A", f"skipped: {args.model} has no BatchNorm statistics to blend")

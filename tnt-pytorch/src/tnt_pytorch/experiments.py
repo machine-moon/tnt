@@ -13,7 +13,7 @@ One config in, results out. Three commands:
 
 ``scripts/plan.py`` prints every command of the plan. The YAML is the normal ``Config`` plus an
 optional top-level ``experiment:`` block (``ExperimentConfig``). ``--set a.b=value`` overrides any key;
-values are parsed as YAML.
+values are parsed as YAML, except that numbers in exponent form (``1e-5``) are always numbers.
 
 Methods (``adapt.method``): ``source`` (no adaptation), ``norm`` (BatchNorm statistics from the test
 batch, no gradient step), ``tent``. The two modifications are ``experiment.bn_stats=blend`` with
@@ -28,6 +28,7 @@ import copy
 import csv
 import json
 import math
+import re
 import statistics
 import time
 from collections.abc import Sequence
@@ -457,6 +458,16 @@ def set_dotted(data: dict[str, Any], dotted: str, value: Any) -> None:
 
 
 TUPLE_FIELDS = ("trainable_prefixes", "frozen_prefixes", "bn_source_prefixes")
+_EXPONENT_NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)[eE][+-]?\d+")
+
+
+def parse_override_value(raw: str) -> Any:
+    """YAML value of a ``--set`` override. YAML 1.1 reads ``1e-5`` (no decimal point) as a string;
+    read it as a float instead, so ``--set adapt.lr=1e-5`` works."""
+    text = raw.strip()
+    if _EXPONENT_NUMBER.fullmatch(text):
+        return float(text)
+    return yaml.safe_load(raw)
 
 
 def load_experiment(path: str | Path, overrides: Sequence[str] = ()) -> tuple[Config, ExperimentConfig]:
@@ -465,7 +476,7 @@ def load_experiment(path: str | Path, overrides: Sequence[str] = ()) -> tuple[Co
         key, separator, raw = item.partition("=")
         if not separator or not key:
             raise ValueError(f"override must look like key=value, got {item!r}")
-        set_dotted(data, key.strip(), yaml.safe_load(raw))
+        set_dotted(data, key.strip(), parse_override_value(raw))
     raw_exp = data.pop("experiment", None) or {}
     unknown = set(raw_exp) - set(ExperimentConfig.__dataclass_fields__)
     if unknown:

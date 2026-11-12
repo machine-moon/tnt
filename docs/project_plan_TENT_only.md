@@ -3,6 +3,7 @@
 Test-time adaptation under weather corruption on edge models (TENT-only version).
 Due **Nov 26, 2026**. Report 4 to 6 pages (excluding references). Possible Q&A Dec 2 to 11.
 Compute: 2 × RTX 3070 Ti (8 GB each).
+Results and findings so far are logged in [findings.md](findings.md); add every new result there.
 
 Items marked **(verify)** must be checked against the source before they go in the report.
 
@@ -202,7 +203,7 @@ Fixed for every run: ImageNet-C weather, severity 5, seeded 10k-image subset per
 | 2 | **Main comparison:** all models × No adaptation / Norm / TENT / **Modified TENT** at batch 64 | Table 1 | Core |
 | 3 | **Batch size sweep:** No adaptation / Norm / TENT / **Modified TENT** at batch 1, 2, 4, 16, 64 (LeViT-256 needs its head fix) | Figure 1: accuracy vs batch size, one line per method, one panel per model | Core, headline |
 | 4 | **Cost:** time split into forward/backward, peak memory, throughput, per method | Table 2 | Core |
-| 5a | **Blended statistics:** alpha = 0, 0.5, 0.8, 0.95, 1 at batch 1, 4, 16 on the BatchNorm models | Figure 2a: accuracy vs alpha, one line per batch size | Core |
+| 5a | **Blended statistics:** alpha = 0, 0.5, 0.8, 0.95, 1 at batch 1, 4, 16 on the BatchNorm models, each with a **Norm + blend control** (same statistics, no gradient step) so the gain from blending alone is not credited to TENT's update | Figure 2a: accuracy vs alpha, one line per batch size (dashed: Norm + blend); control table with the gradient gain | Core |
 | 5b | **Update every k:** k = 1, 2, 5, 10 | Figure 2b: accuracy vs throughput | Core |
 | 5c | **Choose Modified TENT:** on the **tuning subset**, combine the best alpha with k = 1, 2, 5, 10 at batch 1 and 4; pick one alpha and one k per model (best accuracy for the throughput) | The Modified TENT settings used in experiments 2 and 3; Figure 2c: accuracy vs throughput, Modified TENT vs plain TENT | Core |
 | 6 | **Failure cases:** images adaptation got wrong that the original got right; collapse over the stream | Figure 3 | Core |

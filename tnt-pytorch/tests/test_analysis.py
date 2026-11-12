@@ -87,6 +87,7 @@ def test_plan_prints_runs_for_every_model() -> None:
         "levit_e3_tent_bs1",
         "levit_e4_tent_bs64",
         "levit_e5a_a0p95_bs4",
+        "levit_e5a_norm_a0p95_bs4",
         "levit_e7_bnstats",
     ):
         assert expected in levit

@@ -23,6 +23,7 @@ from common import (
     load_predictions,
     load_profiles,
     mean,
+    mean_accuracy,
     pct,
     select,
 )
@@ -188,6 +189,36 @@ def sweep_table(rows: list[dict[str, Any]], models: list[str], key: str, tag: st
     return table(["model", title, *[f"bs {b}" for b in columns]], body) + note
 
 
+def e5a_control(rows: list[dict[str, Any]], models: list[str]) -> str:
+    """E5A control: TENT + blend vs Norm + blend (same statistics, no gradient step)."""
+    pattern = re.compile(r"_e5a_norm_a(?P<value>[0-9p]+)_bs(?P<batch>\d+)$")
+    body = []
+    for m in models:
+        for run in sorted({r["run"] for r in rows if r["run"].startswith(f"{m}_e5a_norm_")}):
+            match = pattern.search(run)
+            tent = f"{m}_e5a_a{match['value']}_bs{match['batch']}" if match else ""
+            if not match or not has_run(rows, tent):
+                continue
+            gain = mean_accuracy(rows, tent) - mean_accuracy(rows, run)
+            body.append(
+                [
+                    m,
+                    match["value"].replace("p", "."),
+                    match["batch"],
+                    accuracy_cell(rows, run),
+                    accuracy_cell(rows, tent),
+                    f"{100 * gain:+.1f}",
+                ]
+            )
+    if not body:
+        return missing("E5A control (Norm + blend)")
+    note = (
+        "\n\nGradient gain = TENT + blend minus Norm + blend, in accuracy points. Near 0 means the gain over "
+        "plain TENT comes from the blended statistics, not from TENT's update."
+    )
+    return table(["model", "alpha", "batch", "Norm + blend", "TENT + blend", "gradient gain"], body) + note
+
+
 def e6_stream(outputs: Path, rows: list[dict[str, Any]], models: list[str], window: int = 500) -> str:
     """Collapse over the stream and the confidence-shortcut log, from E3's saved predictions."""
     parts = []
@@ -307,6 +338,7 @@ def main() -> int:
         "## E3 Batch-size sweep (Figure 1)\n\n" + e3_table(rows, models),
         "## E4 Cost (Table 2)\n\n" + e4_table(profiles, models),
         "## E5A Blended BatchNorm statistics (Figure 2a)\n\n" + sweep_table(rows, models, "e5a", "a", "alpha"),
+        "### E5A control: does the gain need TENT's update?\n\n" + e5a_control(rows, models),
         "## E5B Update every k batches (Figure 2b)\n\n" + sweep_table(rows, models, "e5b", "k", "k"),
         "## E5C Modified TENT choice\n\nRun `python scripts/choose_modified.py --model <model>` (tuning subset).",
         "## E6 Failure cases\n\n" + e6_stream(args.outputs, rows, models),

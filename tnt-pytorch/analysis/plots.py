@@ -4,7 +4,7 @@
         [--models levit,mobilenetv2,edgenext]
 
 Figure 1  e3_batch_size_sweep.png   accuracy vs batch size, one line per method, one panel per model
-Figure 2a e5a_blend_alpha.png       accuracy vs alpha, one line per batch size (BatchNorm models)
+Figure 2a e5a_blend_alpha.png       accuracy vs alpha, one line per batch size, dashed Norm + blend control
 Figure 2b e5b_update_every_k.png    accuracy vs throughput for k = 1, 2, 5, 10, one line per batch size
 Figure 2c e5c_modified_vs_tent.png  accuracy vs throughput: Modified TENT vs plain TENT, per batch size
 Figure 4  e7_bn_statistics.png      per-layer noise (batch vs weather statistics) vs depth, per batch size
@@ -150,7 +150,8 @@ def fig_batch(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
 
 
 def fig_alpha(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
-    """Figure 2a: accuracy vs alpha, one line per batch size; alpha 0 is E3's plain TENT."""
+    """Figure 2a: accuracy vs alpha, one line per batch size; alpha 0 is E3's plain TENT. Dashed: the
+    Norm + blend control (no gradient step)."""
     shown = [m for m in models if runs_matching(rows, rf"^{m}_e5a_")]
     if not shown:
         return
@@ -165,6 +166,20 @@ def fig_alpha(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
             if has_run(rows, f"{m}_e3_tent_bs{batch}"):
                 points = [(0.0, accuracy(rows, f"{m}_e3_tent_bs{batch}")), *points]
             line(ax, [p[0] for p in points], [p[1] for p in points], slot % len(SERIES), f"batch {batch}")
+            control = sorted(
+                (float(match["alpha"].replace("p", ".")), accuracy(rows, run))
+                for run, match in runs_matching(rows, rf"^{m}_e5a_norm_a(?P<alpha>[0-9p]+)_bs{batch}$").items()
+            )
+            if control:
+                line(
+                    ax,
+                    [c[0] for c in control],
+                    [c[1] for c in control],
+                    slot % len(SERIES),
+                    f"batch {batch}, Norm + blend",
+                    ls="--",
+                    alpha=0.8,
+                )
         ax.set_xlabel("alpha (weight on training statistics)")
         ax.set_ylabel("top-1 accuracy (%)")
         ax.set_title(m, loc="left")
