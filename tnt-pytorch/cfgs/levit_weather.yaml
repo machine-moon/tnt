@@ -1,21 +1,22 @@
-# levit: Edge transformer hybrid, all BatchNorm (64 layers, 2 after pooling in the heads).
-# Shared COME-on-edge-models setup (see COME_edge_project_plan.md). Override anything with --set.
+# levit: LeViT-256: the edge model studied. BatchNorm transformer (64 BatchNorm layers; the 2 in the heads see one value per image and need the head fix).
+# Shared setup for "Optimizing TENT for Edge Devices" (project_plan_TENT_only.md). Override anything with --set.
 data:
   root: data
   corruptions: [snow, frost, fog, brightness]
-  severities: [5, 4, 3, 2, 1]
-  num_examples: null        # full 50,000 images per corruption/severity; plans set 5000 for sweeps
+  severities: [5]
+  num_examples: 10000       # test subset: the first 10,000 images of the seeded order (divisible by 1, 2, 4, 16)
+  skip_examples: 0          # tuning subset (experiment 5c): skip_examples=10000, num_examples=2000
   order: shuffle            # seeded permutation (runtime.seed); 'sequential' is class-sorted on ImageNet-C
   batch_size: 64
   num_workers: 4
-  drop_last: true
+  drop_last: false          # keep every image at every batch size (the last batch of 64 has 16 images)
 model:
   source: timm
   name: levit_256.fb_dist_in1k   # full timm tag pinned so every teammate loads identical weights
   pretrained: true
   num_classes: 1000
 adapt:
-  method: tent              # source | norm | tent (tent + experiment.objective=come is COME)
+  method: tent              # source | norm | tent
   steps: 1
   episodic: false
   optimizer: sgd
@@ -25,13 +26,15 @@ adapt:
   epochs: 1
 runtime:
   device: auto
-  seed: 0
+  seed: 0                   # keep 0 everywhere: the test and tuning subsets are disjoint for one seed
   deterministic: true
   amp: false
   output_dir: outputs
 experiment:
-  objective: come
-  bn_stats: batch           # batch | source | ema (M2)
-  bn_ema_momentum: 0.1
-  freeze_pooled_bn: true    # M1: BatchNorm after pooling keeps training statistics
+  bn_stats: batch           # batch | source | blend (Modification 1, with bn_blend_alpha)
+  bn_blend_alpha: 0.0
+  adapt_every: 1            # Modification 2: update on 1 batch in every k
+  freeze_pooled_bn: true    # head fix: BatchNorm after pooling keeps training statistics, not trained
+  lr_scale_batch: true
+  track_norm: null
   warmup_batches: 10

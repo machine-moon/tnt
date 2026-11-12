@@ -1,4 +1,4 @@
-"""BatchNorm statistics modes (bn_stats), the pooled-BatchNorm fix (M1), profiling and saved state."""
+"""BatchNorm statistics modes (batch / source / blend), the head fix, the stage swap, and profiling."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from tnt_pytorch.measure import PhaseTimer
 from tnt_pytorch.models import ModelConfig
 from tnt_pytorch.norm import Norm
 from tnt_pytorch.tent import Tent, collect_params, configure_model
-from tnt_pytorch.tent_variants import ComeObjective
 
 
 class PooledHeadCNN(nn.Module):
@@ -62,15 +61,19 @@ def pooled_head_cnn() -> nn.Module:
         if isinstance(module, nn.modules.batchnorm._BatchNorm):
             module.running_mean.uniform_(-0.2, 0.2)
             module.running_var.uniform_(0.5, 1.5)
+            module.weight.data.uniform_(0.5, 1.5)
+            module.bias.data.uniform_(-0.2, 0.2)
     return model
 
 
-def _tent(model: nn.Module, mode: str = "batch", *, freeze_pooled: bool = True, lr: float = 1e-2) -> Tent:
-    plan = plan_batchnorm(model, mode, freeze_pooled=freeze_pooled, input_shape=(3, 16, 16))
+def _tent(
+    model: nn.Module, mode: str = "batch", *, alpha: float = 0.0, freeze_pooled: bool = True, lr: float = 1e-2
+) -> Tent:
+    plan = plan_batchnorm(model, mode, alpha=alpha, freeze_pooled=freeze_pooled, input_shape=(3, 16, 16))
     configure_model(model)
     apply_batchnorm_plan(model, plan)
     params, _ = collect_params(model)
-    return Tent(model, torch.optim.SGD(params, lr=lr, momentum=0.9), objective=ComeObjective())
+    return Tent(model, torch.optim.SGD(params, lr=lr, momentum=0.9))
 
 
 def test_pooled_detection_finds_head_but_not_token_batchnorm() -> None:
@@ -103,20 +106,95 @@ def test_source_mode_without_update_matches_eval_model() -> None:
         assert torch.allclose(model(x), reference(x), atol=1e-6)
 
 
-def test_ema_statistics_move_and_reset_restores_them() -> None:
+def _bn_pair(layer: nn.Module, alpha: float) -> tuple[nn.Module, nn.Module]:
+    """(native train-mode layer, the same layer with blended statistics)."""
+    torch.manual_seed(0)
+    layer.running_mean.uniform_(-0.5, 0.5)
+    layer.running_var.uniform_(0.5, 2.0)
+    native = copy.deepcopy(layer).train()
+    native.track_running_stats = False
+    native.running_mean = native.running_var = None
+    blended = copy.deepcopy(layer)
+    model = nn.Sequential(blended)
+    plan = plan_batchnorm(model, "blend", alpha=alpha, freeze_pooled=False, input_shape=(blended.num_features, 4, 4))
+    configure_model(model)
+    apply_batchnorm_plan(model, plan)
+    return native, blended
+
+
+def test_blend_alpha_zero_reproduces_plain_tent_exactly() -> None:
     reference = pooled_head_cnn()
-    tent = _tent(copy.deepcopy(reference), "ema", lr=0.0)
-    key = "features.1.running_mean"
+    plain, blended = _tent(copy.deepcopy(reference)), _tent(copy.deepcopy(reference), "blend", alpha=0.0)
+    x = torch.randn(4, 3, 16, 16)
+    for _ in range(3):
+        assert torch.equal(plain(x), blended(x))
+    assert torch.equal(plain.model.state_dict()["features.1.weight"], blended.model.state_dict()["features.1.weight"])
+
+
+def test_blended_forward_matches_batchnorm_values_and_gradients_at_the_limits() -> None:
+    from tnt_pytorch.bn_stats import _blended_forward
+
+    native, blended = _bn_pair(nn.BatchNorm2d(6), alpha=0.5)
+    blended.blend_alpha.fill_(0.0)  # force the hand-written path to the alpha = 0 case
+    x = torch.randn(3, 6, 5, 5, requires_grad=True)
+    x2 = x.detach().clone().requires_grad_(True)
+    out_native, out_blend = native(x), _blended_forward(blended, x2)
+    assert torch.allclose(out_native, out_blend, atol=1e-5)
+    out_native.square().sum().backward()
+    out_blend.square().sum().backward()
+    assert torch.allclose(x.grad, x2.grad, atol=1e-4)  # the gradient flows through the batch statistics too
+    assert torch.allclose(native.weight.grad, blended.weight.grad, atol=1e-4)
+
+
+def test_blend_uses_the_weighted_statistics() -> None:
+    _, blended = _bn_pair(nn.BatchNorm1d(4), alpha=0.8)
+    x = torch.randn(7, 4) * 3 + 1
+    mean = 0.8 * blended.blend_source_mean + 0.2 * x.mean(0)
+    var = 0.8 * blended.blend_source_var + 0.2 * x.var(0, unbiased=False)
+    expected = (x - mean) / torch.sqrt(var + blended.eps) * blended.weight + blended.bias
+    assert torch.allclose(blended(x), expected, atol=1e-5)
+    single = blended(torch.randn(1, 4))  # batch 1 works: the training statistics keep the variance positive
+    assert torch.isfinite(single).all()
+
+
+def test_blend_alpha_one_is_source_and_works_with_timm_batchnormact() -> None:
+    timm = pytest.importorskip("timm")
+    reference = pooled_head_cnn().eval()
+    model = copy.deepcopy(reference)
+    plan = plan_batchnorm(model, "blend", alpha=1.0, input_shape=(3, 16, 16))
+    configure_model(model)
+    info = apply_batchnorm_plan(model, plan)
+    assert info["blended_layers"] == 0 and info["fixed_statistics_layers"] == 2
+    x = torch.randn(2, 3, 16, 16)
+    with torch.no_grad():
+        assert torch.allclose(model(x), reference(x), atol=1e-6)
+    act = timm.layers.BatchNormAct2d(6, act_layer=nn.ReLU)
+    native, blended = _bn_pair(act, alpha=0.5)
+    out = blended(torch.randn(2, 6, 4, 4))
+    assert (out >= 0).all()  # the activation after the normalization still runs
+
+
+def test_blend_statistics_survive_reset_and_deepcopy() -> None:
+    tent = _tent(pooled_head_cnn(), "blend", alpha=0.9)
+    key = "features.1.blend_source_mean"
     start = tent.model.state_dict()[key].clone()
-    assert torch.allclose(start, reference.state_dict()[key])  # EMA starts at the training statistics
-    tent(torch.randn(4, 3, 16, 16) * 3 + 1)
-    assert not torch.allclose(tent.model.state_dict()[key], start)
-    # pooled layer is frozen on training statistics, so it does not move
-    assert torch.allclose(
-        tent.model.state_dict()["head_bn.running_mean"], reference.state_dict()["head_bn.running_mean"]
-    )
+    tent(torch.randn(4, 3, 16, 16))
     tent.reset()
-    assert torch.allclose(tent.model.state_dict()[key], start)
+    assert torch.equal(tent.model.state_dict()[key], start)
+    clone = copy.deepcopy(tent.model)
+    x = torch.randn(2, 3, 16, 16)
+    with torch.no_grad():
+        assert torch.allclose(clone(x), tent.model(x))
+
+
+def test_stage_swap_keeps_listed_layers_on_training_statistics() -> None:
+    model = pooled_head_cnn()
+    plan = plan_batchnorm(model, "batch", source_prefixes=("features",), input_shape=(3, 16, 16))
+    configure_model(model)
+    info = apply_batchnorm_plan(model, plan)
+    assert not model.features[1].training and info["fixed_statistics_layers"] == 2  # features.1 + pooled head
+    with pytest.raises(ValueError, match="matched no BatchNorm"):
+        plan_batchnorm(pooled_head_cnn(), "batch", source_prefixes=("stages.9",), input_shape=(3, 16, 16))
 
 
 def test_norm_baseline_takes_the_plan_before_its_reset_snapshot() -> None:
@@ -130,7 +208,9 @@ def test_norm_baseline_takes_the_plan_before_its_reset_snapshot() -> None:
 
 def test_bad_mode_is_rejected() -> None:
     with pytest.raises(ValueError, match="bn_stats"):
-        plan_batchnorm(pooled_head_cnn(), "median")
+        plan_batchnorm(pooled_head_cnn(), "ema")
+    with pytest.raises(ValueError, match="alpha"):
+        plan_batchnorm(pooled_head_cnn(), "blend", alpha=2.0)
 
 
 def test_phase_timer_records_every_phase() -> None:
@@ -160,40 +240,45 @@ def _config(tmp_path: Path, *, method: str = "tent", batch_size: int = 2, source
     )
 
 
-def test_runner_uses_bn_plan_and_labels_variants(tmp_path: Path) -> None:
+def test_runner_uses_bn_plan_freezes_the_pooled_head_and_labels_variants(tmp_path: Path) -> None:
     config = _config(tmp_path, batch_size=1, source="custom")
-    exp = ExperimentConfig(objective="come", bn_stats="ema")
+    exp = ExperimentConfig(bn_stats="blend", bn_blend_alpha=0.9)
     result = run_experiment(config, exp)
-    assert result["info"]["bn_stats"] == "ema"
-    assert result["info"]["pooled_bn_layers"] == ["head_bn"]
-    assert variant_label(config, exp) == "bn-ema+come"
+    info = result["info"]
+    assert info["bn_stats"] == "blend" and info["bn_blend_alpha"] == 0.9
+    assert info["pooled_bn_layers"] == ["head_bn"]
+    assert info["parameters"] == ["features.1.weight", "features.1.bias"]  # the head fix: head_bn not trained
+    assert variant_label(config, exp) == "blend0.9"
     assert variant_label(config, ExperimentConfig(freeze_pooled_bn=False)) == "pooledbn-batch"
     norm_config = _config(tmp_path / "n", method="norm")
     assert variant_label(norm_config, ExperimentConfig(bn_stats="source")) == "norm+bn-source"
-    states = sorted((result["out_dir"] / "adapted_state").glob("*.pt"))
-    assert [path.name for path in states] == ["fog_s5_loop0.pt"]
-    state = torch.load(states[0], weights_only=True)
-    assert "head_bn.weight" in state and "classifier.weight" not in state
 
 
 def test_profile_writes_three_timings_and_memory_split(tmp_path: Path) -> None:
     config = _config(tmp_path, batch_size=2)
-    exp = ExperimentConfig(objective="come", warmup_batches=1, profile_batches=3, profile_trace_batches=1)
+    exp = ExperimentConfig(warmup_batches=1, profile_batches=3)
     result = profile_experiment(config, exp, name="profile")
     row = result["row"]
     for key in ("plain_ms", "adaptive_prediction_ms", "adapt_total_ms", "forward_ms", "backward_ms", "step_ms"):
         assert row[key] > 0, key
     assert row["updates"] == 3
     assert row["optimizer_state_mb"] > 0  # SGD momentum buffers exist after the timed steps
-    assert row["plain_aten_ops"] > 0 and row["adapt_aten_ops"] > row["plain_aten_ops"]
     with (result["out_dir"] / "profile.csv").open(newline="", encoding="utf-8") as handle:
         assert len(list(csv.DictReader(handle))) == 1
     saved = json.loads((result["out_dir"] / "profile.json").read_text(encoding="utf-8"))
     assert saved["profile"]["timed_batches"] == 3
 
 
+def test_profile_counts_only_updating_batches_with_adapt_every(tmp_path: Path) -> None:
+    config = _config(tmp_path, batch_size=2)
+    row = profile_experiment(config, ExperimentConfig(warmup_batches=1, profile_batches=4, adapt_every=2), name="k")[
+        "row"
+    ]
+    assert row["updates"] == 2 and row["adapt_every"] == 2
+
+
 def test_profile_source_method_reports_plain_timing(tmp_path: Path) -> None:
     config = _config(tmp_path, method="source")
-    exp = ExperimentConfig(warmup_batches=1, profile_batches=2, profile_trace_batches=0)
+    exp = ExperimentConfig(warmup_batches=1, profile_batches=2)
     row = profile_experiment(config, exp, name="p")["row"]
     assert row["plain_ms"] > 0 and "backward_ms" not in row

@@ -201,7 +201,6 @@ def evaluate(
 class ScheduleItem:
     """One finished pass over a corruption/severity split."""
 
-    loop: int
     severity: int
     corruption: str
     dataset: Any
@@ -228,6 +227,7 @@ def split_dataset(config: Config, spec: ModelSpec, corruption: str, severity: in
         order=config.data.order,
         seed=config.runtime.seed,
         num_examples=config.data.num_examples,
+        skip_examples=config.data.skip_examples,
         normalize=normalize,
         mean=mean,
         std=std,
@@ -252,29 +252,19 @@ def run_schedule(
     spec: ModelSpec,
     device: torch.device,
     *,
-    loops: int = 1,
-    continual: bool = False,
     observer_factory: Callable[[Any], BatchObserver] | None = None,
 ) -> Iterator[ScheduleItem]:
     """Run every (severity, corruption) split, yielding after each so callers can inspect the model.
 
-    Episodic (default): the model is reset before every split. Continual: it is reset once, before the
-    first split, and adaptation carries across all splits and all ``loops`` passes.
+    The model is reset before every split, so each corruption starts from the pretrained weights.
     ``observer_factory(dataset)`` creates the per-split observer passed to ``evaluate``.
     """
     preprocessing = resolve_preprocessing(config, spec)
-    pairs = [(severity, corruption) for severity in config.data.severities for corruption in config.data.corruptions]
-    datasets: dict[tuple[str, int], Any] = {}
-    first = True
-    for loop in range(loops):
-        for severity, corruption in pairs:
-            if (corruption, severity) not in datasets:
-                datasets[(corruption, severity)] = split_dataset(config, spec, corruption, severity, preprocessing)
-            dataset = datasets[(corruption, severity)]
+    for severity in config.data.severities:
+        for corruption in config.data.corruptions:
+            dataset = split_dataset(config, spec, corruption, severity, preprocessing)
             loader = split_loader(dataset, config, device)
-            if first or not continual:
-                reset(adapted)
-            first = False
+            reset(adapted)
             observer = observer_factory(dataset) if observer_factory is not None else None
             metrics = EvalMetrics(0, 0, 0.0, 0.0)
             for _ in range(config.adapt.epochs):
@@ -288,7 +278,7 @@ def run_schedule(
                     amp=config.runtime.amp,
                     observer=observer,
                 )
-            yield ScheduleItem(loop, severity, corruption, dataset, metrics, observer)
+            yield ScheduleItem(severity, corruption, dataset, metrics, observer)
 
 
 def run_benchmark(config: Config) -> BenchmarkResult:
@@ -337,18 +327,16 @@ def setup_adaptation(
     *,
     lr: float | None = None,
     select_params: Callable[[nn.Module], tuple[list[nn.Parameter], list[str]]] | None = None,
-    reduce: Callable[[torch.Tensor], torch.Tensor | None] | None = None,
-    objective: Callable[[torch.Tensor], torch.Tensor | None] | None = None,
     bn_plan: BatchNormPlan | None = None,
     on_phase: Callable[[str], None] | None = None,
 ) -> tuple[nn.Module, dict[str, Any]]:
     """Configure source, norm, or tent on a device-placed model.
 
     Tent-only hooks: ``lr`` overrides ``config.adapt.lr``; ``select_params(model)`` returns the subset of
-    normalization parameters to train (it must freeze the rest); ``reduce`` and ``objective`` are the
-    loss hooks of ``Tent`` (entropy -> loss, and logits -> loss, respectively); ``on_phase`` is Tent's
-    timing hook. ``bn_plan`` (norm and tent) sets where BatchNorm statistics come from; build it with
-    ``plan_batchnorm`` on the pretrained model before calling this.
+    normalization parameters to train (it must freeze the rest); ``on_phase`` is Tent's timing hook.
+    ``bn_plan`` (norm and tent) sets where BatchNorm statistics come from; build it with
+    ``plan_batchnorm`` on the pretrained model before calling this. BatchNorm layers the plan keeps on
+    training statistics because they see one value per image (the head fix) are not trained either.
     """
     if config.adapt.method == "source":
         model.eval()
@@ -371,6 +359,15 @@ def setup_adaptation(
     params, names = collect_params(model)
     if select_params is not None:
         params, names = select_params(model)
+    if bn_plan is not None and bn_plan.pooled:
+        pooled = tuple(bn_plan.pooled)
+        kept = [(p, n) for p, n in zip(params, names) if n.rsplit(".", 1)[0] not in pooled]
+        for parameter, name in zip(params, names):
+            if name.rsplit(".", 1)[0] in pooled:
+                parameter.requires_grad_(False)
+        params, names = [p for p, _ in kept], [n for _, n in kept]
+        if not params:
+            raise ValueError("no parameters left to adapt after freezing the pooled BatchNorm layers")
     check_model(model)
     optimizer = build_optimizer(params, config, lr)
     tented = Tent(
@@ -379,8 +376,6 @@ def setup_adaptation(
         steps=config.adapt.steps,
         episodic=config.adapt.episodic,
         logits_fn=spec.logits_fn,
-        reduce=reduce,
-        objective=objective,
         on_phase=on_phase,
     )
     summary = parameter_summary(model)

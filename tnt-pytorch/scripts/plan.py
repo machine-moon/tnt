@@ -1,25 +1,34 @@
 """Print the experiment commands for one model, one per line (comments start with '#').
 
-    python scripts/plan.py --model levit | bash                  # everything for LeViT, in order
-    python scripts/plan.py --model resnet50 --only I2 | bash     # one experiment
-    CUDA_VISIBLE_DEVICES=1 python scripts/plan.py --model edgenext --only I1,I6 | bash
+    python scripts/plan.py --model levit | bash                       # every core experiment, in order
+    python scripts/plan.py --model mobilenetv2 --only E3 | bash       # one experiment
+    CUDA_VISIBLE_DEVICES=1 python scripts/plan.py --model edgenext --only E2,E3 | bash
 
-Experiment IDs follow COME_edge_project_plan.md (§6). The adapted method is COME
-(``experiment.objective=come``, set in the model configs) inside the TENT procedure.
+Experiment IDs follow project_plan_TENT_only.md, section 8:
 
-  R1  ViT-B only: COME reproduction, severity 5, batch 64 (compare with the paper)
-  I1  no adaptation / BatchNorm statistics only / COME at severities 5, 3, 1, batch 64
-  I2  batch-size sweep (main result): BN statistics only and COME at batch 1, 2, 4, 16, 64,
-      severity 5, subset, lr scaled by batch/64, 3 seeds; plus one no-adaptation run on the subset
-  M1  models with BatchNorm after pooling (LeViT): COME at batch 2 without the pooled-BN fix
-      (batch 1 without the fix crashes, so it is not run)
-  I3  statistics vs update (includes M2): BN statistics {batch, source, ema} x {no update, COME}
-      at a small batch; the batch/no-update, batch/COME and source/no-update cells come from I2
-  I6  cost profile (includes M3): `profile` command for full COME and last-layers-only at batch 1
-      and 64, plus last-layers-only accuracy runs at those batch sizes
+  E1   correctness check: no adaptation / Norm / TENT at batch 64 on a 2,048-image slice (TENT, and Norm
+       on BatchNorm models, should beat no adaptation on snow, frost and fog). The other two checks are
+       unit tests (blend alpha=0 reproduces TENT exactly) and a manual comparison with the official
+       TENT code on a few batches.
+  E2   main comparison at batch 64: no adaptation / Norm / TENT / Modified TENT
+  E3   batch-size sweep: Norm / TENT / Modified TENT at batch 1, 2, 4, 16, 64 (no adaptation does not
+       depend on batch size: E2's run is reused)
+  E4   cost profile (`profile` command) of each method at batch 1 and 64
+  E5A  blended statistics: TENT with alpha 0.5, 0.8, 0.95, 1 at batch 1, 4, 16 (BatchNorm models;
+       alpha 0 is E3's TENT)
+  E5B  update every k: TENT with k = 2, 5, 10 at batch 1, 4, 16 (k = 1 is E3's TENT)
+  E5C  choose Modified TENT on the TUNING subset: alpha x k grid at batch 1 and 4. Then run
+       `python scripts/choose_modified.py --model <model>` and pass its --modified-alpha / --modified-k
+       here to add the Modified TENT runs to E2, E3 and E4.
+  E6   failure cases: no new runs (analysis/qualitative.py and analysis/plots.py read E2/E3's saved
+       predictions; EdgeNeXt's runs also log the confidence shortcut via experiment.track_norm)
+  E7   per-layer BatchNorm statistics (`bnstats` command), BatchNorm models only
+  B    OPTIONAL (plan 8A, Option B): stage swap (Norm at batch 1, one stage at a time on training
+       statistics, BatchNorm models) and which layers to adapt (TENT at batch 1, 4, 16)
 
-Models without BatchNorm (EdgeNeXt, ViT-B) skip the BN-statistics-only runs, M1 and I3: for them
-those settings are identical to no adaptation.
+`--model vitb` is OPTIONAL (plan 8A, Option A): the second LayerNorm model, same experiments as EdgeNeXt.
+Models without BatchNorm (EdgeNeXt, ViT-B) skip Norm, E5A and E7: for them Norm is no adaptation and
+there are no statistics to blend.
 """
 
 from __future__ import annotations
@@ -32,22 +41,48 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class ModelPlan:
     config: str
-    last_layers: tuple[str, ...]  # M3: normalization layers under these prefixes are trained
-    has_batchnorm: bool = True
-    has_pooled_batchnorm: bool = False
-    reproduction_only: bool = False
+    has_batchnorm: bool
+    first_stage: tuple[str, ...]  # Option B: earliest normalization layers
+    last_stage: tuple[str, ...]  # Option B: final stage (heads with the head fix excluded)
+    final_norm: str | None = None  # Option B / confidence shortcut: the norm layer right before the classifier
+    swap_stages: tuple[str, ...] = ()  # Option B stage swap (BatchNorm models)
+    optional: bool = False
 
 
 MODELS = {
-    # last_layers ~ the final stage (+ heads): LeViT 48%, MobileViTv2 41%, EdgeNeXt 42%, ResNet-50 42%
-    # of the adaptable normalization parameters.
-    "levit": ModelPlan("cfgs/levit_weather.yaml", ("stages.2", "head", "head_dist"), has_pooled_batchnorm=True),
-    "mobilevitv2": ModelPlan("cfgs/mobilevitv2_weather.yaml", ("stages.4",)),
-    "edgenext": ModelPlan("cfgs/edgenext_weather.yaml", ("stages.3", "head"), has_batchnorm=False),
-    "resnet50": ModelPlan("cfgs/resnet50_weather.yaml", ("layer4",)),
-    "vitb": ModelPlan("cfgs/vitb_weather.yaml", (), has_batchnorm=False, reproduction_only=True),
+    "levit": ModelPlan(
+        "cfgs/levit_weather.yaml",
+        has_batchnorm=True,
+        first_stage=("stem", "stages.0"),
+        last_stage=("stages.2",),
+        swap_stages=("stem", "stages.0", "stages.1", "stages.2"),
+    ),
+    "mobilenetv2": ModelPlan(
+        "cfgs/mobilenetv2_weather.yaml",
+        has_batchnorm=True,
+        first_stage=("bn1", "blocks.0", "blocks.1"),
+        last_stage=("blocks.5", "blocks.6", "bn2"),  # the 7x7-resolution part
+        final_norm="bn2",
+        swap_stages=("bn1", "blocks.0", "blocks.1", "blocks.2", "blocks.3", "blocks.4", "blocks.5", "blocks.6", "bn2"),
+    ),
+    "edgenext": ModelPlan(
+        "cfgs/edgenext_weather.yaml",
+        has_batchnorm=False,
+        first_stage=("stem", "stages.0"),
+        last_stage=("stages.3",),
+        final_norm="head.norm",
+    ),
+    "vitb": ModelPlan(
+        "cfgs/vitb_weather.yaml",
+        has_batchnorm=False,
+        first_stage=("blocks.0", "blocks.1", "blocks.2"),
+        last_stage=("blocks.9", "blocks.10", "blocks.11"),
+        final_norm="norm",
+        optional=True,
+    ),
 }
-ALL = ("R1", "I1", "I2", "M1", "I3", "I6")
+ALL = ("E1", "E2", "E3", "E4", "E5A", "E5B", "E5C", "E6", "E7", "B")
+CORE = ALL[:-1]
 
 
 def command(base: list[str], name: str, overrides: list[str]) -> str:
@@ -57,121 +92,200 @@ def command(base: list[str], name: str, overrides: list[str]) -> str:
     return " ".join(shlex.quote(part) for part in parts)
 
 
+def ints(text: str) -> list[int]:
+    return [int(item) for item in text.split(",") if item.strip()]
+
+
+def floats(text: str) -> list[float]:
+    return [float(item) for item in text.split(",") if item.strip()]
+
+
+def tag(value: float) -> str:
+    return f"{value:g}".replace(".", "p")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, choices=sorted(MODELS))
     parser.add_argument("--config", help="override the model's config file")
     parser.add_argument("--runner", default="uv run --no-sync python", help="how to launch python")
-    parser.add_argument("--only", default="", help=f"comma list of {','.join(ALL)} (default: all)")
-    parser.add_argument("--batch-sizes", default="1,2,4,16,64")
-    parser.add_argument("--seeds", default="0,1,2", help="stream orders for I2")
-    # 4992 = 78 x 64: divisible by every batch size, so drop_last never discards images and all
-    # batch sizes see exactly the same images.
-    parser.add_argument("--subset", type=int, default=4992, help="images per split for I2, I3, I6, M1")
-    parser.add_argument("--i1-subset", type=int, default=0, help="images per split for I1 and R1 (0 = all)")
-    parser.add_argument("--i3-batch", type=int, default=4, help="small batch size for I3 and M1's comparison")
+    parser.add_argument("--only", default="", help=f"comma list of {','.join(ALL)} (default: {','.join(CORE)})")
+    parser.add_argument("--batch-sizes", default="1,2,4,16,64", help="E3 sweep")
+    parser.add_argument("--small-batches", default="1,4,16", help="E5A, E5B and Option B")
+    parser.add_argument("--tune-batches", default="1,4", help="E5C")
+    parser.add_argument("--profile-batches", default="1,64", help="E4")
+    parser.add_argument("--alphas", default="0.5,0.8,0.95,1", help="E5A blend weights (0 = plain TENT)")
+    parser.add_argument("--ks", default="2,5,10", help="E5B update intervals (1 = plain TENT)")
+    parser.add_argument("--modified-alpha", type=float, help="Modified TENT alpha, from scripts/choose_modified.py")
+    parser.add_argument("--modified-k", type=int, help="Modified TENT k, from scripts/choose_modified.py")
+    parser.add_argument(
+        "--modified-only", action="store_true", help="print only the Modified TENT runs (after E5C, for E2-E4)"
+    )
+    parser.add_argument("--check-subset", type=int, default=2048, help="images per split for E1 and E7")
     parser.add_argument("--prefix", help="run-name prefix (default: the model key)")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--set", dest="extra", action="append", default=[], help="override added to every run")
     args = parser.parse_args()
     plan = MODELS[args.model]
-    wanted = {item.strip().upper() for item in args.only.split(",") if item.strip()} or set(ALL)
+    wanted = {item.strip().upper() for item in args.only.split(",") if item.strip()} or set(CORE)
     unknown = wanted - set(ALL)
     if unknown:
         parser.error(f"unknown experiments: {sorted(unknown)}")
     config = args.config or plan.config
     prefix = args.prefix or args.model
     runner = shlex.split(args.runner)
-    run_base = [*runner, "-m", "tnt_pytorch.experiments", "run", "--config", config]
-    profile_base = [*runner, "-m", "tnt_pytorch.experiments", "profile", "--config", config]
+    bases = {
+        command_name: [*runner, "-m", "tnt_pytorch.experiments", command_name, "--config", config]
+        for command_name in ("run", "profile", "bnstats")
+    }
     if args.overwrite:
-        run_base.append("--overwrite")
-        profile_base.append("--overwrite")
+        for base in bases.values():
+            base.append("--overwrite")
     common = list(args.extra)
     out: list[str] = []
+    if plan.optional:
+        out.append(f"# {args.model} is OPTIONAL (plan section 8A, Option A)")
 
-    def add(key: str, title: str, name: str, overrides: list[str], *, profile: bool = False) -> None:
+    def add(key: str, title: str, name: str, overrides: list[str], *, kind: str = "run") -> None:
         if key in wanted:
             out.append(f"# {key}: {title}")
-            out.append(command(profile_base if profile else run_base, f"{prefix}_{name}", common + overrides))
+            out.append(command(bases[kind], f"{prefix}_{name}", common + overrides))
 
-    sev5 = ["data.severities=[5]"]
-    subset = [f"data.num_examples={args.subset}"]
-    full = [f"data.num_examples={args.i1_subset}"] if args.i1_subset else []
-    come = ["adapt.method=tent", "experiment.objective=come"]
-    norm = ["adapt.method=norm"]
+    def note(key: str, text: str) -> None:
+        if key in wanted:
+            out.append(f"# {key}: {text}")
+
     source = ["adapt.method=source"]
-    sizes = [int(item) for item in args.batch_sizes.split(",")]
-    seeds = [int(item) for item in args.seeds.split(",")]
-    last = "experiment.trainable_prefixes=[" + ",".join(plan.last_layers) + "]"
-
-    if plan.reproduction_only:
-        add("R1", "no adaptation, severity 5, batch 64", "r1_source", [*source, *sev5, *full])
-        add("R1", "COME, severity 5, batch 64 (compare with the paper)", "r1_come", [*come, *sev5, *full])
-        print("\n".join(out))
-        return 0
-
-    i1 = ["data.severities=[5,3,1]", *full]
-    add("I1", "no adaptation, severities 5/3/1, batch 64", "i1_source", [*source, *i1])
+    norm = ["adapt.method=norm"]
+    tent = ["adapt.method=tent"]
+    has_modified = args.modified_alpha is not None or args.modified_k is not None
+    alpha = args.modified_alpha if args.modified_alpha is not None else 0.0
+    k = args.modified_k if args.modified_k is not None else 1
+    if alpha and not plan.has_batchnorm:
+        parser.error(f"{args.model} has no BatchNorm: Modified TENT is update-every-k only (no --modified-alpha)")
+    modified = [*tent, f"experiment.adapt_every={k}"]
+    if alpha:
+        modified += ["experiment.bn_stats=blend", f"experiment.bn_blend_alpha={alpha}"]
+    methods: list[tuple[str, list[str]]] = [("tent", tent)]
     if plan.has_batchnorm:
-        add("I1", "BatchNorm statistics only, severities 5/3/1, batch 64", "i1_norm", [*norm, *i1])
-    add("I1", "COME, severities 5/3/1, batch 64; also gives layer-wise change (I7)", "i1_come", [*come, *i1])
+        methods.insert(0, ("norm", norm))
+    if has_modified:
+        methods.append(("modified", modified))
+    if args.modified_only:
+        if not has_modified:
+            parser.error("--modified-only needs --modified-alpha and/or --modified-k")
+        methods = [("modified", modified)]
+    no_modified = "Modified TENT runs are added once E5C is done (pass --modified-alpha / --modified-k)"
 
-    add("I2", "no adaptation on the sweep subset (independent of batch size)", "i2_source", [*source, *sev5, *subset])
-    for seed in seeds:
-        for batch in sizes:
-            sweep = [*sev5, *subset, f"data.batch_size={batch}", f"runtime.seed={seed}"]
-            if plan.has_batchnorm:
-                add(
-                    "I2",
-                    f"BN statistics only, batch {batch}, seed {seed}",
-                    f"i2_norm_bs{batch}_s{seed}",
-                    [*norm, *sweep],
-                )
+    check = [f"data.num_examples={args.check_subset}"]
+    add("E1", "no adaptation, batch 64, check slice", "e1_source", [*source, *check])
+    for method, overrides in methods[: 2 if plan.has_batchnorm else 1]:
+        add("E1", f"{method}, batch 64, check slice (should beat no adaptation)", f"e1_{method}", [*overrides, *check])
+
+    if not args.modified_only:
+        add("E2", "no adaptation, batch 64 (also the batch-independent baseline for E3)", "e2_source", source)
+    for method, overrides in methods:
+        add("E2", f"{method}, batch 64", f"e2_{method}", overrides)
+    if not has_modified:
+        note("E2", no_modified)
+
+    for batch in ints(args.batch_sizes):
+        for method, overrides in methods:
+            add("E3", f"{method}, batch {batch}", f"e3_{method}_bs{batch}", [*overrides, f"data.batch_size={batch}"])
+    if not has_modified:
+        note("E3", no_modified)
+
+    for batch in ints(args.profile_batches):
+        for method, overrides in ([] if args.modified_only else [("source", source)]) + methods:
             add(
-                "I2",
-                f"COME, batch {batch}, seed {seed}, lr scaled by batch/64",
-                f"i2_come_bs{batch}_s{seed}",
-                [*come, *sweep, "experiment.lr_scale_batch=true"],
+                "E4",
+                f"cost profile: {method}, batch {batch}",
+                f"e4_{method}_bs{batch}",
+                [*overrides, f"data.batch_size={batch}"],
+                kind="profile",
             )
 
-    small = [*sev5, *subset, f"data.batch_size={args.i3_batch}"]
-    if plan.has_pooled_batchnorm:
-        pooled_off = "experiment.freeze_pooled_bn=false"
-        m1 = [*come, *sev5, *subset, "data.batch_size=2", "experiment.lr_scale_batch=true", pooled_off]
-        add("M1", "COME at batch 2 WITHOUT the pooled-BN fix (compare with i2_come_bs2_s0)", "m1_come_bs2_nofix", m1)
+    small = ints(args.small_batches)
     if plan.has_batchnorm:
-        lr_small = "experiment.lr_scale_batch=true"
-        add(
-            "I3",
-            f"BN statistics: EMA, no update, batch {args.i3_batch}",
-            "i3_norm_ema",
-            [*norm, *small, "experiment.bn_stats=ema"],
-        )
-        add(
-            "I3",
-            f"BN statistics: training (source), COME update, batch {args.i3_batch}",
-            "i3_come_source",
-            [*come, *small, lr_small, "experiment.bn_stats=source"],
-        )
-        add(
-            "I3",
-            f"BN statistics: EMA (M2), COME update, batch {args.i3_batch}",
-            "i3_come_ema",
-            [*come, *small, lr_small, "experiment.bn_stats=ema"],
-        )
+        for value in floats(args.alphas):
+            for batch in small:
+                add(
+                    "E5A",
+                    f"TENT + blended statistics, alpha {value:g}, batch {batch}",
+                    f"e5a_a{tag(value)}_bs{batch}",
+                    [
+                        *tent,
+                        "experiment.bn_stats=blend",
+                        f"experiment.bn_blend_alpha={value}",
+                        f"data.batch_size={batch}",
+                    ],
+                )
+    else:
+        note("E5A", f"skipped: {args.model} has no BatchNorm statistics to blend")
 
-    for batch in (1, 64):
-        timing = [*sev5, *subset, f"data.batch_size={batch}", "experiment.lr_scale_batch=true"]
-        add("I6", f"profile: full COME, batch {batch}", f"i6_profile_come_bs{batch}", [*come, *timing], profile=True)
+    for every in ints(args.ks):
+        for batch in small:
+            add(
+                "E5B",
+                f"TENT, update every {every} batches, batch {batch}",
+                f"e5b_k{every}_bs{batch}",
+                [*tent, f"experiment.adapt_every={every}", f"data.batch_size={batch}"],
+            )
+
+    tuning = ["data.skip_examples=10000", "data.num_examples=2000"]
+    grid_alphas = [0.0, *floats(args.alphas)] if plan.has_batchnorm else [0.0]
+    for value in grid_alphas:
+        for every in [1, *ints(args.ks)]:
+            for batch in ints(args.tune_batches):
+                overrides = [*tent, f"experiment.adapt_every={every}", f"data.batch_size={batch}", *tuning]
+                if value:
+                    overrides += ["experiment.bn_stats=blend", f"experiment.bn_blend_alpha={value}"]
+                add(
+                    "E5C",
+                    f"TUNING subset: alpha {value:g}, k {every}, batch {batch}",
+                    f"e5c_a{tag(value)}_k{every}_bs{batch}",
+                    overrides,
+                )
+    note("E5C", f"then: python scripts/choose_modified.py --model {prefix}")
+
+    note("E6", "no new runs: analysis/qualitative.py and analysis/plots.py use E2/E3's saved predictions")
+
+    if plan.has_batchnorm:
         add(
-            "I6",
-            f"profile: last layers only (M3), batch {batch}",
-            f"i6_profile_last_bs{batch}",
-            [*come, *timing, last],
-            profile=True,
+            "E7",
+            "per-layer BatchNorm statistics (shift and noise at batch 1, 4, 16, 64)",
+            "e7_bnstats",
+            check,
+            kind="bnstats",
         )
-        add("I6", f"accuracy: last layers only (M3), batch {batch}", f"i6_last_bs{batch}", [*come, *timing, last])
+    else:
+        note("E7", f"skipped: {args.model} has no BatchNorm")
+
+    if "B" in wanted:
+        out.append("# B: OPTIONAL (plan section 8A, Option B)")
+    if plan.has_batchnorm:
+        for stage in plan.swap_stages:
+            add(
+                "B",
+                f"stage swap: Norm at batch 1 with {stage} on training statistics",
+                f"b_swap_{stage.replace('.', '')}_bs1",
+                [*norm, "data.batch_size=1", f"experiment.bn_source_prefixes=[{stage}]"],
+            )
+    selections: list[tuple[str, list[str]]] = [
+        ("last", [f"experiment.trainable_prefixes=[{','.join(plan.last_stage)}]"]),
+        ("notlast", [f"experiment.frozen_prefixes=[{','.join(plan.last_stage)}]"]),
+        ("first", [f"experiment.trainable_prefixes=[{','.join(plan.first_stage)}]"]),
+    ]
+    if plan.final_norm:
+        selections.append(("nofinal", [f"experiment.frozen_prefixes=[{plan.final_norm}]"]))
+    for label, overrides in selections:
+        for batch in small:
+            add(
+                "B",
+                f"which layers to adapt: {label}, batch {batch}",
+                f"b_layers_{label}_bs{batch}",
+                [*tent, *overrides, f"data.batch_size={batch}"],
+            )
     print("\n".join(out))
     return 0
 

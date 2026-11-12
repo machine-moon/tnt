@@ -1,10 +1,11 @@
-"""Pick images adaptation (COME) fixes, breaks, and leaves wrong, and save them as a labelled contact sheet.
+"""Experiment 6 (failure cases): pick images adaptation fixes, breaks, and leaves wrong, and save them as
+a labelled contact sheet (Figure 3).
 
     python analysis/qualitative.py --data-root data --corruption fog --severity 5 \
-        --source-dir outputs/levit_i1_source --adapted-dir outputs/levit_i1_come
+        --source-dir outputs/levit_e2_source --adapted-dir outputs/levit_e2_tent
+    # small-batch failures: --adapted-dir outputs/levit_e3_tent_bs1 --label "TENT bs1"
 
-For heatmaps of where each model looks, use analysis/gradcam.py (same groups).
-
+"Broken" (right before adaptation, wrong after) is the group the plan's failure analysis is about.
 Both runs must have used the same seed, so image indices refer to the same pictures. Pass another
 model's two run directories to see its groups, then compare the saved index lists across models to
 find images one architecture fixes and another does not (``--save-indices`` writes them as JSON).
@@ -23,11 +24,7 @@ from PIL import Image, ImageDraw
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from tnt_pytorch.data import ImageNetC  # noqa: E402
 
-GROUPS = (
-    ("fixed by COME", "source wrong, COME right"),
-    ("broken by COME", "source right, COME wrong"),
-    ("still wrong", "both wrong"),
-)
+GROUPS = ("fixed", "broken", "still_wrong")
 THUMB = 224
 CAPTION = 3 * 13 + 6
 
@@ -40,7 +37,7 @@ def class_names() -> list[str]:
 
 def load_predictions(run_dir: Path, corruption: str, severity: int) -> dict[int, tuple[int, int]]:
     """dataset index -> (label, prediction)"""
-    path = run_dir / "predictions" / f"{corruption}_s{severity}_loop0.npz"
+    path = run_dir / "predictions" / f"{corruption}_s{severity}.npz"
     data = np.load(path)
     return {int(i): (int(y), int(p)) for i, y, p in zip(data["indices"], data["labels"], data["preds"])}
 
@@ -71,6 +68,7 @@ def contact_sheet(
     source: dict[int, tuple[int, int]],
     adapted: dict[int, tuple[int, int]],
     names: list[str],
+    label: str = "TENT",
 ) -> Image.Image:
     columns = max((len(v) for v in picks.values()), default=1) or 1
     rows = len(picks)
@@ -91,7 +89,7 @@ def contact_sheet(
             lines = (
                 f"true:   {shorten(names[label])}",
                 f"source: {shorten(names[before])}",
-                f"COME:   {shorten(names[after])}",
+                f"{label}: {shorten(names[after])}",
             )
             for line_number, line in enumerate(lines):
                 draw.text((left + 4, top + header + THUMB + 3 + 13 * line_number), line, fill=(82, 81, 78))
@@ -107,6 +105,7 @@ def main() -> int:
     parser.add_argument("--adapted-dir", type=Path, required=True)
     parser.add_argument("--per-group", type=int, default=5)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--label", default="TENT", help="name of the adapted method in the captions")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--save-indices", type=Path, help="write the full index lists per group as JSON")
     args = parser.parse_args()
@@ -121,12 +120,18 @@ def main() -> int:
         args.save_indices.write_text(json.dumps(groups) + "\n", encoding="utf-8")
     rng = np.random.default_rng(args.seed)
     picks = {}
-    for (title, _), key in zip(GROUPS, ("fixed", "broken", "still_wrong")):
+    titles = {
+        "fixed": f"fixed by {args.label}",
+        "broken": f"broken by {args.label}",
+        "still_wrong": "still wrong",
+    }
+    for key in GROUPS:
+        title = titles[key]
         pool = groups[key]
         chosen = rng.choice(pool, size=min(args.per_group, len(pool)), replace=False).tolist() if pool else []
         picks[title] = [int(i) for i in chosen]
     dataset = ImageNetC(args.data_root, args.corruption, args.severity)
-    sheet = contact_sheet(picks, dataset, source, adapted, class_names())
+    sheet = contact_sheet(picks, dataset, source, adapted, class_names(), args.label)
     out = args.out or args.adapted_dir.parent / "figures" / f"qualitative_{args.corruption}_s{args.severity}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out)

@@ -6,33 +6,34 @@ per image (BatchNorm after global pooling, e.g. LeViT's two classifier heads): a
 raises "Expected more than 1 value per channel when training", and at batch 2 every feature becomes
 exactly +1 or -1.
 
-This module changes only where the statistics come from; it never touches the loss or which
-parameters are trained:
+This module changes only where the statistics come from; it never touches the loss:
 
 * ``batch``  — current-batch statistics (the TENT / ``norm`` default).
 * ``source`` — the statistics stored from training (normal inference behaviour).
-* ``ema``    — a running average over the test stream that starts from the training statistics:
-  ``mean <- (1 - m) * mean + m * batch_mean`` (same for the variance), updated before each batch is
-  normalized. The averaged statistics are constants for the gradient.
+* ``blend``  — Modification 1: ``alpha * training + (1 - alpha) * batch`` for the mean and the variance
+  (Schneider et al., NeurIPS 2020). The batch part stays in the autograd graph, exactly as in a
+  train-mode BatchNorm, so TENT's gradient is unchanged in form. ``alpha = 0`` is plain ``batch`` and
+  ``alpha = 1`` is ``source``; both use the native layers, so ``alpha = 0`` reproduces TENT exactly.
 
-Independently, ``freeze_pooled=True`` keeps BatchNorm layers that see one value per image on their
-training statistics whatever the mode (the M1 fix). Those layers are found by a dry forward pass, so no
-layer names are hard-coded.
+Two per-layer overrides apply whatever the mode:
+
+* ``freeze_pooled=True`` (the head fix): BatchNorm layers that see one value per image keep their
+  training statistics. Those layers are found by a dry forward pass, so no layer names are
+  hard-coded. ``setup_adaptation`` also stops training their scale and shift.
+* ``source_prefixes`` (the optional stage-swap test): BatchNorm layers under these module-name
+  prefixes keep their training statistics, e.g. one stage at a time.
 
 Use it in two steps, because the training statistics must be captured before ``configure_model``
 discards them::
 
-    plan = plan_batchnorm(model, mode="ema", freeze_pooled=True)   # on the pretrained model
+    plan = plan_batchnorm(model, mode="blend", alpha=0.9)   # on the pretrained model
     ...configure the model for norm / tent...
-    apply_batchnorm_plan(model, plan)                              # before the wrapper copies state
-
-Every BatchNorm subclass that follows ``torch.nn.BatchNorm``'s eval-mode semantics works (including
-timm's ``BatchNormAct2d``): a layer put in eval mode with ``running_mean``/``running_var`` set
-normalizes with those tensors, so the layer's own ``forward`` is reused unchanged.
+    apply_batchnorm_plan(model, plan)                       # before the wrapper copies state
 """
 
 from __future__ import annotations
 
+import types
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -41,7 +42,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn.modules.batchnorm import _BatchNorm
 
-BN_STATS_MODES = ("batch", "source", "ema")
+BN_STATS_MODES = ("batch", "source", "blend")
 
 
 @dataclass
@@ -49,23 +50,30 @@ class BatchNormPlan:
     """What ``apply_batchnorm_plan`` will do, plus the training statistics it needs."""
 
     mode: str = "batch"
-    momentum: float = 0.1
+    alpha: float = 0.0
     freeze_pooled: bool = True
     pooled: list[str] = field(default_factory=list)
+    source_prefixes: tuple[str, ...] = ()
     source: dict[str, tuple[Tensor, Tensor]] = field(default_factory=dict)
 
     def summary(self) -> dict[str, Any]:
         return {
             "bn_stats": self.mode,
-            "bn_ema_momentum": self.momentum if self.mode == "ema" else None,
+            "bn_blend_alpha": self.alpha if self.mode == "blend" else None,
             "freeze_pooled_bn": self.freeze_pooled,
             "pooled_bn_layers": list(self.pooled),
+            "bn_source_prefixes": list(self.source_prefixes),
             "batchnorm_layers": len(self.source),
         }
 
 
 def batchnorm_layers(model: nn.Module) -> list[tuple[str, _BatchNorm]]:
     return [(name, module) for name, module in model.named_modules() if isinstance(module, _BatchNorm)]
+
+
+def under_prefix(name: str, prefixes: Sequence[str]) -> bool:
+    """``blocks.1`` matches ``blocks.1`` and ``blocks.1.bn`` but not ``blocks.10``."""
+    return any(name == prefix or name.startswith(prefix + ".") for prefix in prefixes)
 
 
 @torch.no_grad()
@@ -109,22 +117,29 @@ def plan_batchnorm(
     model: nn.Module,
     mode: str = "batch",
     *,
-    momentum: float = 0.1,
+    alpha: float = 0.0,
     freeze_pooled: bool = True,
+    source_prefixes: Sequence[str] = (),
     input_shape: Sequence[int] = (3, 224, 224),
 ) -> BatchNormPlan:
     """Capture training statistics and find pooled layers. Call on the *pretrained* model."""
     if mode not in BN_STATS_MODES:
         raise ValueError(f"bn_stats must be one of {BN_STATS_MODES}, got {mode!r}")
-    if not 0.0 < momentum <= 1.0:
-        raise ValueError("bn_ema_momentum must be in (0, 1]")
+    if not 0.0 <= alpha <= 1.0:
+        raise ValueError("bn_blend_alpha must be in [0, 1]")
     source: dict[str, tuple[Tensor, Tensor]] = {}
     for name, module in batchnorm_layers(model):
         mean, var = module.running_mean, module.running_var
         if isinstance(mean, Tensor) and isinstance(var, Tensor):
             source[name] = (mean.detach().clone(), var.detach().clone())
+    prefixes = tuple(source_prefixes)
+    unmatched = [prefix for prefix in prefixes if not any(under_prefix(name, (prefix,)) for name in source)]
+    if unmatched:
+        raise ValueError(f"bn_source_prefixes matched no BatchNorm layer: {unmatched}")
     pooled = find_pooled_batchnorms(model, input_shape) if freeze_pooled else []
-    return BatchNormPlan(mode=mode, momentum=momentum, freeze_pooled=freeze_pooled, pooled=pooled, source=source)
+    return BatchNormPlan(
+        mode=mode, alpha=alpha, freeze_pooled=freeze_pooled, pooled=pooled, source_prefixes=prefixes, source=source
+    )
 
 
 def _use_fixed_statistics(module: _BatchNorm, mean: Tensor, var: Tensor) -> None:
@@ -135,47 +150,68 @@ def _use_fixed_statistics(module: _BatchNorm, mean: Tensor, var: Tensor) -> None
     module.train(False)
 
 
-class _EmaHook:
-    """Forward pre-hook: fold the batch statistics into the layer's running statistics, then let the
-    eval-mode layer normalize with them."""
+def _blended_forward(self: Any, x: Tensor) -> Tensor:
+    """BatchNorm with ``alpha * training + (1 - alpha) * batch`` statistics.
 
-    def __init__(self, momentum: float) -> None:
-        self.momentum = momentum
+    Written out by hand (instead of ``F.batch_norm``) so the gradient flows through the batch mean
+    and variance, as in a train-mode layer. Also handles timm's ``BatchNormAct2d``, which applies
+    ``drop`` and ``act`` after normalizing.
+    """
+    alpha = float(self.blend_alpha)
+    dims = [0, *range(2, x.dim())]
+    shape = [1, x.shape[1], *([1] * (x.dim() - 2))]
+    batch_mean = x.mean(dim=dims)
+    batch_var = x.var(dim=dims, unbiased=False)
+    mean = alpha * self.blend_source_mean.to(x.dtype) + (1.0 - alpha) * batch_mean
+    var = alpha * self.blend_source_var.to(x.dtype) + (1.0 - alpha) * batch_var
+    out = (x - mean.view(shape)) / torch.sqrt(var.view(shape) + self.eps)
+    if self.affine:
+        out = out * self.weight.view(shape) + self.bias.view(shape)
+    drop, act = getattr(self, "drop", None), getattr(self, "act", None)
+    if isinstance(drop, nn.Module):
+        out = drop(out)
+    if isinstance(act, nn.Module):
+        out = act(out)
+    return out
 
-    @torch.no_grad()
-    def __call__(self, module: nn.Module, inputs: tuple[Any, ...]) -> None:
-        x = inputs[0]
-        mean, var = getattr(module, "running_mean", None), getattr(module, "running_var", None)
-        if not isinstance(x, Tensor) or not isinstance(mean, Tensor) or not isinstance(var, Tensor):
-            return
-        dims = [0, *range(2, x.dim())]
-        values = x.detach().float()
-        mean.mul_(1.0 - self.momentum).add_(values.mean(dim=dims).to(mean.dtype), alpha=self.momentum)
-        var.mul_(1.0 - self.momentum).add_(values.var(dim=dims, unbiased=False).to(var.dtype), alpha=self.momentum)
+
+def _use_blended_statistics(module: _BatchNorm, mean: Tensor, var: Tensor, alpha: float) -> None:
+    module.register_buffer("blend_source_mean", mean.clone())
+    module.register_buffer("blend_source_var", var.clone())
+    module.register_buffer("blend_alpha", torch.tensor(float(alpha)))
+    module.forward = types.MethodType(_blended_forward, module)
 
 
 def apply_batchnorm_plan(model: nn.Module, plan: BatchNormPlan) -> dict[str, Any]:
     """Apply ``plan`` to a model already configured for ``norm`` or ``tent``.
 
     Call it before the adaptation wrapper snapshots the model state, so episodic resets restore the
-    training (or starting EMA) statistics too. Returns a summary for the run manifest.
+    training statistics too. Returns a summary for the run manifest.
     """
     by_name = dict(batchnorm_layers(model))
     missing = [name for name in plan.pooled if name not in by_name]
     if missing:
         raise ValueError(f"BatchNorm plan names layers the model does not have: {missing}")
-    fixed = []
+    fixed, blended = [], []
     for name, module in by_name.items():
         stats = plan.source.get(name)
-        if name in plan.pooled or (plan.mode == "source" and stats is not None):
+        keep_source = (
+            name in plan.pooled
+            or under_prefix(name, plan.source_prefixes)
+            or plan.mode == "source"
+            or (plan.mode == "blend" and plan.alpha >= 1.0)
+        )
+        if keep_source:
             if stats is None:
                 raise ValueError(f"no training statistics for BatchNorm layer {name!r}")
             _use_fixed_statistics(module, *stats)
             fixed.append(name)
-        elif plan.mode == "ema" and stats is not None:
-            _use_fixed_statistics(module, *stats)
-            module.register_forward_pre_hook(_EmaHook(plan.momentum))
-    return {**plan.summary(), "fixed_statistics_layers": len(fixed)}
+        elif plan.mode == "blend" and plan.alpha > 0.0:
+            if stats is None:
+                raise ValueError(f"no training statistics for BatchNorm layer {name!r}")
+            _use_blended_statistics(module, *stats, plan.alpha)
+            blended.append(name)
+    return {**plan.summary(), "fixed_statistics_layers": len(fixed), "blended_layers": len(blended)}
 
 
 __all__ = [
@@ -185,4 +221,5 @@ __all__ = [
     "batchnorm_layers",
     "find_pooled_batchnorms",
     "plan_batchnorm",
+    "under_prefix",
 ]

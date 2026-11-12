@@ -187,8 +187,6 @@ class Tent(nn.Module):
         *,
         logits_fn: Callable[[Any], Tensor] | str | None = None,
         forward_fn: Callable[[nn.Module, Tensor], Any] | None = None,
-        reduce: Callable[[Tensor], Tensor | None] | None = None,
-        objective: Callable[[Tensor], Tensor | None] | None = None,
         on_phase: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__()
@@ -204,10 +202,6 @@ class Tent(nn.Module):
         self.episodic = episodic
         self.logits_fn = logits_fn
         self.forward_fn = forward_fn
-        if objective is not None and reduce is not None:
-            raise ValueError("pass either reduce (entropy -> loss) or objective (logits -> loss), not both")
-        self.reduce = reduce
-        self.objective = objective
         self.on_phase = on_phase
         self.model_state, self.optimizer_state = copy_model_and_optimizer(model, optimizer)
 
@@ -222,8 +216,6 @@ class Tent(nn.Module):
                 self.optimizer,
                 logits_fn=self.logits_fn,
                 forward_fn=self.forward_fn,
-                reduce=self.reduce,
-                objective=self.objective,
                 on_phase=self.on_phase,
             )
         return outputs
@@ -240,17 +232,12 @@ def forward_and_adapt(
     *,
     logits_fn: Callable[[Any], Tensor] | str | None = None,
     forward_fn: Callable[[nn.Module, Tensor], Any] | None = None,
-    reduce: Callable[[Tensor], Tensor | None] | None = None,
-    objective: Callable[[Tensor], Tensor | None] | None = None,
     on_phase: Callable[[str], None] | None = None,
 ) -> Any:
-    """Forward, minimize the adaptation loss (batch entropy by default), update, return the pre-update output.
+    """Forward, minimize batch entropy, update, and return the pre-update output.
 
-    ``reduce`` turns the per-sample entropies into the scalar loss (default: the batch mean).
-    ``objective`` replaces the whole loss: it maps the logits to a scalar (for example the COME loss).
-    Either may return ``None`` to skip the backward pass and the optimizer step for this batch.
-    ``on_phase(name)`` is called at "begin" and after "forward", "loss", "backward" and "step" (a
-    skipped batch reports neither "backward" nor "step"); ``measure.PhaseTimer`` uses it for timing.
+    ``on_phase(name)`` is called at "begin" and after "forward", "loss", "backward" and "step";
+    ``measure.PhaseTimer`` uses it for timing.
     """
     if on_phase is not None:
         on_phase("begin")
@@ -258,20 +245,15 @@ def forward_and_adapt(
     logits = extract_logits(outputs, logits_fn)
     if on_phase is not None:
         on_phase("forward")
-    if objective is not None:
-        loss = objective(logits)
-    else:
-        entropy = softmax_entropy(logits, dim=1)
-        loss = entropy.mean() if reduce is None else reduce(entropy)
+    loss = softmax_entropy(logits, dim=1).mean()
     if on_phase is not None:
         on_phase("loss")
-    if loss is not None:
-        loss.backward()
-        if on_phase is not None:
-            on_phase("backward")
-        optimizer.step()
-        if on_phase is not None:
-            on_phase("step")
+    loss.backward()
+    if on_phase is not None:
+        on_phase("backward")
+    optimizer.step()
+    if on_phase is not None:
+        on_phase("step")
     optimizer.zero_grad(set_to_none=True)
     return outputs
 

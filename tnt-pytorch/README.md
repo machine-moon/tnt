@@ -74,64 +74,80 @@ adapted.reset()
 
 Supported normalization layers: BatchNorm1d/2d/3d, SyncBatchNorm, LayerNorm, GroupNorm, InstanceNorm1d/2d/3d, and RMSNorm. Models without affine normalization parameters are rejected.
 
-## COME on edge models (experiments)
+## Optimizing TENT for edge devices (experiments)
 
-The experiment runner (`python -m tnt_pytorch.experiments`) adds, on top of Tent:
+The experiment runner (`python -m tnt_pytorch.experiments`) implements the plan in
+`project_plan_TENT_only.md` (section 8). On top of Tent it adds:
 
-- **COME** (Zhang et al., ICLR 2025) as the adaptation loss: `experiment.objective: come`. Only the loss
-  changes; the TENT procedure (normalization affine parameters, one SGD step per batch) is unchanged.
-  Negative evidence is clamped to zero, a choice the paper does not specify.
-- **Where BatchNorm statistics come from** (`experiment.bn_stats`): `batch` (TENT default), `source`
-  (training statistics) or `ema` (running average over the stream, starting from the training statistics).
-- **Pooled-BatchNorm fix** (`experiment.freeze_pooled_bn: true`, the default): BatchNorm layers that see
-  one value per image (BatchNorm after pooling, e.g. LeViT's heads) keep their training statistics.
-  Without it LeViT crashes at batch size 1 and collapses every head feature to ±1 at batch size 2.
+- **Norm** baseline (`adapt.method: norm`): BatchNorm statistics from the test batch, no gradient step.
+  It separates the effect of the statistics from the effect of the update.
+- **Modification 1, blended BatchNorm statistics** (`experiment.bn_stats: blend`,
+  `experiment.bn_blend_alpha`): each BatchNorm layer normalizes with
+  `alpha * training + (1 - alpha) * batch` statistics (Schneider et al., NeurIPS 2020). The batch part
+  stays in the autograd graph, as in a train-mode BatchNorm; `alpha = 0` is plain TENT (exactly: it uses
+  the native layer) and `alpha = 1` is `bn_stats: source`.
+- **Modification 2, update every k batches** (`experiment.adapt_every: k`): the full TENT step on 1
+  batch in every k, prediction only on the others.
+- **Modified TENT**: both together, with alpha and k chosen on a separate **tuning subset**
+  (`data.skip_examples: 10000`, `data.num_examples: 2000`) by `scripts/choose_modified.py`, so the final
+  settings are never tuned on the 10,000 test images.
+- **Head fix** (`experiment.freeze_pooled_bn: true`, the default): BatchNorm layers that see one value
+  per image (BatchNorm after pooling, LeViT's two heads) keep their training statistics and are not
+  trained. Without it LeViT crashes at batch size 1 and collapses every head feature to ±1 at batch 2.
   The layers are found by a dry forward pass, not by name.
-- **Last layers only** (`experiment.trainable_prefixes`) and a **cost profile** command that splits
-  time into forward / loss / backward / optimizer step and memory into parameters / optimizer state /
-  activations, with operator and GPU-kernel counts.
+- **Collapse rate** (share of predictions in the most common class) and mean confidence in every run,
+  and the **confidence-shortcut log** (`experiment.track_norm`): the mean scale of the norm layer right
+  before the classifier after every batch (on by default for EdgeNeXt's `head.norm`).
+- A **cost profile** command (experiment 4): plain inference vs prediction latency vs the whole step,
+  split into forward / loss / backward / optimizer step, and memory split into parameters, optimizer
+  state and activations.
+- A **BatchNorm statistics** command (experiment 7): per layer, how far the weather shifts the
+  statistics and how noisy batches of 1, 4, 16, 64 images are, forward passes only.
+- Optional (plan section 8A, Option B): `experiment.bn_source_prefixes` (stage swap) and
+  `experiment.trainable_prefixes` / `experiment.frozen_prefixes` (which layers to adapt).
 
-One config per model, each with a pinned timm checkpoint:
+One config per model, each with a pinned timm checkpoint (severity 5, the 10,000-image test subset):
 
-| Config | Model | Normalization |
-|---|---|---|
-| `cfgs/levit_weather.yaml` | `levit_256.fb_dist_in1k` | BatchNorm (2 after pooling) |
-| `cfgs/mobilevitv2_weather.yaml` | `mobilevitv2_100.cvnets_in1k` | BatchNorm + GroupNorm |
-| `cfgs/edgenext_weather.yaml` | `edgenext_small.usi_in1k` | LayerNorm |
-| `cfgs/resnet50_weather.yaml` | `resnet50.tv_in1k` | BatchNorm (baseline) |
-| `cfgs/vitb_weather.yaml` | `vit_base_patch16_224.orig_in21k_ft_in1k` | LayerNorm (reproduction only) |
+| Config | Model | Normalization | Role |
+|---|---|---|---|
+| `cfgs/levit_weather.yaml` | `levit_256.fb_dist_in1k` | BatchNorm (2 after pooling) | edge model studied |
+| `cfgs/mobilenetv2_weather.yaml` | `mobilenetv2_100.ra_in1k` | BatchNorm | edge CNN |
+| `cfgs/edgenext_weather.yaml` | `edgenext_small.usi_in1k` | LayerNorm | edge LayerNorm control |
+| `cfgs/vitb_weather.yaml` | `vit_base_patch16_224.orig_in21k_ft_in1k` | LayerNorm | optional (Option A) |
 
-`scripts/plan.py` prints every run for one model (experiment IDs R1, I1, I2, M1, I3, I6):
+`scripts/plan.py` prints every run for one model (experiment IDs E1-E7, plus the optional B):
 
 ```bash
 python scripts/plan.py --model levit                 # inspect the commands
-python scripts/plan.py --model levit | bash          # run them all
-python scripts/plan.py --model resnet50 --only I2 | bash
-CUDA_VISIBLE_DEVICES=1 python scripts/plan.py --model edgenext --only I1,I6 | bash
+python scripts/plan.py --model levit | bash          # run the core experiments
+python scripts/plan.py --model mobilenetv2 --only E3 | bash
+CUDA_VISIBLE_DEVICES=1 python scripts/plan.py --model edgenext --only E2,E3 | bash
+# after E5C (tuning subset): pick alpha and k, then add the Modified TENT runs
+python scripts/choose_modified.py --model levit
+python scripts/plan.py --model levit --only E2,E3,E4 --modified-only --modified-alpha 0.9 --modified-k 5 | bash
 ```
 
-A single run or profile:
+A single run, profile or BatchNorm analysis:
 
 ```bash
 uv run --no-sync python -m tnt_pytorch.experiments run --config cfgs/levit_weather.yaml \
-    --set data.batch_size=4 --set experiment.bn_stats=ema --name levit_try
+    --set data.batch_size=4 --set experiment.bn_stats=blend --set experiment.bn_blend_alpha=0.9 --name levit_try
 uv run --no-sync python -m tnt_pytorch.experiments profile --config cfgs/levit_weather.yaml \
-    --set data.batch_size=1 --set data.severities=[5] --name levit_profile_bs1
+    --set data.batch_size=1 --name levit_profile_bs1
+uv run --no-sync python -m tnt_pytorch.experiments bnstats --config cfgs/levit_weather.yaml \
+    --set data.num_examples=2048 --name levit_bnstats
 ```
 
-Each run writes `metrics.csv`, per-image predictions (`predictions/*.npz`), `layer_change.csv` and the
-adapted normalization state (`adapted_state/*.pt`); each profile writes `profile.csv`/`profile.json`.
-Then:
+Each run writes `metrics.csv`, `results.json`, `config.yaml` and per-image predictions
+(`predictions/<corruption>_s<severity>.npz`); each profile writes `profile.csv`/`profile.json`; the
+BatchNorm analysis writes `bn_stats.csv`. Then:
 
 ```bash
 python analysis/summarize.py --outputs outputs        # all tables -> outputs/summary.md
 uv run --no-sync --with matplotlib python analysis/plots.py --outputs outputs
-python analysis/gradcam.py --corruption fog --severity 5 \
-    --source-dir outputs/levit_i1_source --adapted-dir outputs/levit_i1_come
+python analysis/qualitative.py --corruption fog --severity 5 \
+    --source-dir outputs/levit_e2_source --adapted-dir outputs/levit_e2_tent   # failure cases (Figure 3)
 ```
-
-`summarize.py` also computes, from the saved predictions only, calibration error, a collapse check,
-confidence-vs-correctness AUROC, per-corruption/per-class changes, and where in the network γ/β changed.
 
 ## Reproducibility
 
@@ -157,12 +173,11 @@ uv build
   url={https://openreview.net/forum?id=uXl3bZLkr3c}
 }
 
-@inproceedings{zhang2025come,
-  title={{COME}: Test-time Adaption by Conservatively Minimizing Entropy},
-  author={Zhang, Qingyang and Bian, Yatao and Kong, Xinke and Zhao, Peilin and Zhang, Changqing},
-  booktitle={International Conference on Learning Representations},
-  year={2025},
-  url={https://arxiv.org/abs/2410.10894}
+@inproceedings{schneider2020improving,
+  title={Improving robustness against common corruptions by covariate shift adaptation},
+  author={Schneider, Steffen and Rusak, Evgenia and Eck, Luisa and Bringmann, Oliver and Brendel, Wieland and Bethge, Matthias},
+  booktitle={Advances in Neural Information Processing Systems},
+  year={2020}
 }
 ```
 

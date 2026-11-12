@@ -27,6 +27,10 @@ class DataConfig:
     corruptions: tuple[str, ...] = IMAGENET_C_WEATHER
     severities: tuple[int, ...] = (5, 4, 3, 2, 1)
     num_examples: int | None = None
+    # Skip the first N images of the (seeded) order before taking num_examples. The plan's test subset
+    # is skip 0 / 10,000 images and its tuning subset skip 10,000 / 2,000 images: disjoint because both
+    # use the same permutation (same runtime.seed).
+    skip_examples: int = 0
     order: Order = "sequential"
     batch_size: int = 64
     num_workers: int = 0
@@ -43,6 +47,8 @@ class DataConfig:
             raise ValueError("severities must be in [1, 5]")
         if self.num_examples is not None and self.num_examples < 1:
             raise ValueError("num_examples must be positive or None")
+        if self.skip_examples < 0:
+            raise ValueError("skip_examples must be non-negative")
         if self.batch_size < 1:
             raise ValueError("batch_size must be positive")
         if self.num_workers < 0:

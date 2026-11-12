@@ -212,6 +212,7 @@ def build_dataset(
     order: str = "sequential",
     seed: int = 0,
     num_examples: int | None = None,
+    skip_examples: int = 0,
     normalize: str | None = None,
     mean: Sequence[float] | None = None,
     std: Sequence[float] | None = None,
@@ -220,11 +221,13 @@ def build_dataset(
 ) -> OrderedSubset:
     """Build one ordered, optionally truncated ImageNet-C split.
 
-    ``sequential`` keeps on-disk order (class-sorted for the folder layout, so a small
-    ``num_examples`` covers only the first few classes); ``shuffle`` uses a permutation drawn from
-    ``numpy.random.default_rng(seed)``. ``num_examples`` keeps the first N of that order. Because the
-    permutation depends only on the seed and the length, the same images are used for every corruption
-    and for every model.
+        ``sequential`` keeps on-disk order (class-sorted for the folder layout, so a small
+        ``num_examples`` covers only the first few classes); ``shuffle`` uses a permutation drawn from
+        ``numpy.random.default_rng(seed)``. ``skip_examples`` drops the first S of that order and
+    ``num_examples`` keeps the next N, so two splits with the same seed and non-overlapping ranges never
+    share an image (the test and tuning subsets). Because the
+        permutation depends only on the seed and the length, the same images are used for every corruption
+        and for every model.
     """
     transform = build_transform(normalize, mean=mean, std=std, resize_size=resize_size, crop_size=crop_size)
     dataset = ImageNetC(root, corruption, severity, transform=transform)
@@ -235,9 +238,16 @@ def build_dataset(
         indices = np.random.default_rng(seed).permutation(count).astype(np.int64)
     else:
         raise ValueError(f"order must be 'sequential' or 'shuffle', got {order!r}")
+    if skip_examples < 0:
+        raise ValueError("skip_examples must be non-negative")
+    if skip_examples >= count:
+        raise ValueError(f"skip_examples={skip_examples} leaves no images (the split has {count})")
+    indices = indices[skip_examples:]
     if num_examples is not None:
-        indices = indices[: min(num_examples, count)]
+        indices = indices[: min(num_examples, len(indices))]
     description = f"{corruption}/{severity};order={order};seed={seed}"
+    if skip_examples:
+        description += f";skip={skip_examples}"
     return OrderedSubset(dataset, indices, description=description)
 
 
