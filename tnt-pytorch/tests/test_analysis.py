@@ -115,6 +115,11 @@ def test_resnet50_plan_never_uses_the_head_fix() -> None:
     ):
         assert expected in resnet, expected
     assert "resnet50_e10" not in resnet and "resnet50_e11" not in resnet
+    # the profiler's preloaded batches would not fit next to ResNet-50's TENT activations in 8 GB at batch 64
+    profile = [line for line in lines if " profile " in line]
+    assert all("experiment.profile_batches=10" in line for line in profile if "_bs64 " in line)
+    assert not any("experiment.profile_batches" in line for line in profile if "_bs1 " in line)
+    assert "experiment.profile_batches" not in _plan("--model", "levit")
 
 
 def test_plan_prints_runs_for_every_model() -> None:

@@ -50,6 +50,7 @@ class ModelPlan:
     final_norm: str | None = None  # E11 / confidence shortcut: the norm layer right before the classifier
     swap_stages: tuple[str, ...] = ()  # option A stage swap (BatchNorm models)
     pooled_bn: bool = False  # has BatchNorm after pooling: needs the head fix at batch 1; E10 applies
+    light_profile: bool = False  # E4 at batch >= 32 preloads fewer batches (ResNet-50's TENT profile runs out of 8 GB)
 
 
 MODELS = {
@@ -67,6 +68,7 @@ MODELS = {
         first_stage=("bn1", "layer1"),
         last_stage=("layer4",),
         swap_stages=("bn1", "layer1", "layer2", "layer3", "layer4"),
+        light_profile=True,
     ),
     "mobilenetv2": ModelPlan(
         "cfgs/mobilenetv2_weather.yaml",
@@ -176,6 +178,14 @@ def main() -> int:
     def fix_note(batch: int) -> str:
         return " (head fix on: TENT cannot run at batch 1 without it)" if plan.pooled_bn and batch == 1 else ""
 
+    def profile_overrides(batch: int) -> list[str]:
+        """The profiler keeps its batches on the GPU (38 MB each at batch 64); fewer fit in 8 GB for big models."""
+        return (
+            ["experiment.profile_batches=10", "experiment.warmup_batches=5"]
+            if plan.light_profile and batch >= 32
+            else []
+        )
+
     check = [f"data.num_examples={args.check_subset}"]
     for method, overrides in with_source:
         title = "batch 64, check slice" + ("" if method == "source" else " (should beat no adaptation)")
@@ -201,7 +211,11 @@ def main() -> int:
                 "E4",
                 f"cost profile: {method}, batch {batch}{fix_note(batch) if fixed else ''}",
                 f"e4_{method}_bs{batch}",
-                [*overrides, *(batch_overrides(batch) if fixed else [f"data.batch_size={batch}"])],
+                [
+                    *overrides,
+                    *(batch_overrides(batch) if fixed else [f"data.batch_size={batch}"]),
+                    *profile_overrides(batch),
+                ],
                 kind="profile",
             )
 

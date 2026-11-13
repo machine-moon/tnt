@@ -437,8 +437,10 @@ alike to the classifier.
 - Norm is nearly free: +7% time per batch at batch 64.
 - TENT costs 2.8× the time per batch at batch 64 (97.5 vs 35.5 ms) and 3.6× at batch 1, and cuts throughput
   from about 1,800 to 656 images/s. The backward pass is the largest part (57.5 of 97.5 ms).
-- Peak memory rises from 2.6 GB to 4.3 GB at batch 64 (1.6×), almost all of it activations kept for the
-  backward pass (1,822 MB vs 196 MB).
+- TENT needs about 1.6 GB more memory than plain inference at batch 64: activation memory is 1,822 MB vs
+  196 MB, the extra being activations kept for the backward pass. **Do not quote the peak-MB ratio (2.6 → 4.3 GB,
+  1.6×).** The profiler keeps its 60 preloaded input batches on the GPU (about 2.2 GB at batch 64), and that is
+  inside every peak figure, so the ratio is inflated. Quote the activation figures or the difference.
 - The prediction itself is available after the forward pass (37.4 ms at batch 64); the rest is the update.
 
 ### E6: over the batch-64 stream (first → last 500-image window)
@@ -564,3 +566,4 @@ fog shift, and freezing them pushes all of it into the earlier layers.
 | 2026-11-12 | Gradient size per update (E9) wasn't logged | Added: `experiment.log_gradients: true` records the gradient norm and parameter change of every TENT update via optimizer hooks (`Tent` untouched); written to `metrics.csv` and the predictions files |
 | 2026-11-12 | Macro precision, recall and F1, and the model-size table, weren't computed | Added to `analysis/summarize.py`, from the saved predictions and `results.json` (no reruns needed) |
 | 2026-11-12 | Old run folders from dropped experiments would mix into the summary | Move them aside on the VM: `mkdir -p outputs_old && mv outputs/levit_dbg_* outputs/mobilenetv2_* outputs/levit_e5a_* outputs_old/` |
+| 2026-11-13 | E4's peak MB includes about 2.2 GB of preloaded input batches (10 warm-up + 50 timed batches × 38.5 MB at batch 64), so peak-MB ratios are inflated. On ResNet-50 this made the TENT batch-64 profile run out of memory on the 8 GB card, while the normal TENT batch-64 run (E8) fits | Report activation MB, not peak ratios. For ResNet-50: `--set experiment.profile_batches=10 --set experiment.warmup_batches=5` on that one run, and say so in the report |
