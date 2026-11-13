@@ -202,7 +202,12 @@ def test_plan_prefixes_exist_in_the_real_models() -> None:
 
     from tnt_pytorch.bn_stats import plan_batchnorm
 
-    names = {"levit": "levit_256", "mobilenetv2": "mobilenetv2_100", "edgenext": "edgenext_small"}
+    names = {
+        "levit": "levit_256",
+        "resnet50": "resnet50",
+        "mobilenetv2": "mobilenetv2_100",
+        "edgenext": "edgenext_small",
+    }
     for key, timm_name in names.items():
         spec = plan.MODELS[key]
         for include, exclude in ((spec.last_stage, ()), (None, spec.last_stage), (spec.first_stage, ())):

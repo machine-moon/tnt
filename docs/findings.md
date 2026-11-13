@@ -1,4 +1,4 @@
-# Findings log: Optimizing TENT for Edge Devices
+# Findings log: How TENT Behaves on Newer Architectures
 
 Every result we get goes here as we get it, numbers included, so the report's results, failure cases
 and discussion are written from this file rather than from memory or chat logs. The plan is in
@@ -21,7 +21,7 @@ and discussion are written from this file rather than from memory or chat logs. 
 |---|---|
 | Data | ImageNet-C weather (snow, frost, fog, brightness), severity 5, the full 50,000 images per corruption on disk |
 | Image order | seeded shuffle, `runtime.seed=0`. Test subset = the first 10,000 images; E1's check slice = the first 2,048 |
-| Models | `levit_256.fb_dist_in1k` (64 BatchNorm layers), `mobilenetv2_100.ra_in1k` |
+| Models | `levit_256.fb_dist_in1k` (64 BatchNorm layers); ResNet-50, ConvNeXt-Tiny and ViT-B by teammates. (`mobilenetv2_100.ra_in1k` until 2026-11-12) |
 | TENT | SGD, momentum 0.9, lr 0.00025 at batch 64 (scaled linearly with batch size), 1 step per batch, reset before each corruption |
 | Head fix | **Until 2026-11-13: on** for every Norm/TENT run (LeViT's `head.bn`, `head_dist.bn` kept on training statistics, not trained). **From 2026-11-13: off** (TENT as published), on only at batch 1. See the E10 entry |
 | Hardware | the university GPU VM, NVIDIA RTX 3060 Ti (8 GB), PyTorch 2.14.1+cu130 |
@@ -204,9 +204,10 @@ At batch 64, on both edge models, TENT's benefit comes almost entirely from test
 
 ---
 
-## LeViT-256: full plan results (2026-11-13, Ashwin)
+## LeViT-256: first full results, head fix on (2026-11-13, Ashwin)
 
-TENT as published. ImageNet-C weather, severity 5, seed 0, 10,000 images per corruption (E1 and E7: 2,048).
+**Superseded:** these runs used the head fix for every Norm and TENT run, so they are *not* TENT as
+published. Kept as the "head fix on" record; the main numbers are in the rerun section below. ImageNet-C weather, severity 5, seed 0, 10,000 images per corruption (E1 and E7: 2,048).
 Full tables: `docs/results/levit_summary_2026-11-13.md` (a copy of `outputs/summary.md`). Figures are in
 `outputs/figures/` on the VM. Numbers below are **accuracy** (higher is better) unless stated.
 
@@ -355,6 +356,199 @@ not just setup. From now on:
 - **The LeViT results in the section above used the head fix for every Norm and TENT run.** They become the
   "head fix on" data. The main LeViT numbers (E1–E4 Norm/TENT, E8, E9) need rerunning without it. No-adaptation
   runs, E7 and the batch-1 runs are unaffected.
+
+## LeViT-256: TENT as published, rerun (2026-11-13, Ashwin)
+
+The main LeViT results. Every Norm and TENT run is TENT as published (head fix off), except the batch-1 runs
+(E3, E4), where TENT can't run on LeViT without it. Checked on the VM: `freeze_pooled_bn: true` appears only in
+the 4 batch-1 runs and the 8 E10 runs. 37 runs, no errors in either log. ImageNet-C weather, severity 5,
+seed 0, 10,000 images per corruption (E1 and E7: 2,048). Numbers are **accuracy** unless stated. Old
+head-fix-on runs are in `outputs_old/` and `outputs_headfix/` on the VM.
+
+### E1: correctness check (batch 64, 2,048 images)
+
+| Method | snow | frost | fog | brightness | check |
+|---|---|---|---|---|---|
+| Norm | 39.3% → 42.7% | 40.4% → 45.9% | 48.3% → 53.9% | 70.0% → 71.6% | pass |
+| TENT | 39.3% → 42.8% | 40.4% → 45.8% | 48.3% → **37.9%** | 70.0% → 71.6% | CHECK (fog) |
+
+The fog CHECK is the fog failure below, already visible in the first 2,048 images, not a pipeline bug: Norm
+passes everywhere, and TENT matches Norm on the other three.
+
+### E2: main comparison, batch 64
+
+| Method | snow | frost | fog | brightness | mean | vs no adapt. | vs Norm | collapse | confidence | entropy |
+|---|---|---|---|---|---|---|---|---|---|---|
+| No adaptation | 40.5% | 40.2% | 48.3% | 71.5% | 50.1% | | | 4.4% | 61.3% | 1.94 |
+| Norm | 44.0% | 46.7% | 54.8% | 72.4% | 54.5% | +4.4 | | 0.5% | 52.5% | 2.60 |
+| TENT | 44.8% | 46.9% | **26.7%** | 72.4% | 47.7% | −2.4 | −6.8 | 0.5% | 48.0% | 2.86 |
+
+Macro precision / recall / F1 (%): no adaptation snow 56.6/40.4/42.2, frost 57.9/40.0/42.4, fog 62.1/48.0/49.8,
+brightness 74.2/71.5/70.6. Norm 47.0/44.0/43.0, 50.9/46.7/46.3, 57.1/54.6/53.2, 73.2/72.5/71.4. TENT
+47.6/44.8/43.8, 50.8/46.8/46.4, 30.9/26.6/25.7, 73.2/72.5/71.4. Model size: 18.9M parameters, 73,152 adapted by
+TENT (0.39%), 60 BatchNorm1d + 4 BatchNorm2d.
+
+**Measured**
+- Norm improves every corruption (+4.4 points on average). TENT adds almost nothing on top of Norm where it
+  works (snow +0.8, frost +0.2, brightness 0.0) and loses 28 points against Norm on fog (26.7% vs 54.8%), which
+  makes TENT worse than no adaptation on average (−2.4).
+- TENT's fog failure is **not class collapse**: collapse stays at 0.5–1%. Predictions stay spread across
+  classes and are simply wrong. Over the stream, TENT's fog entropy *rises* from 2.81 to 4.12 (E6), although
+  TENT minimizes entropy: the updates overshoot instead of converging.
+- No adaptation has the highest macro precision despite the lowest accuracy (e.g. snow 56.6% vs Norm 47.0%):
+  it is overconfident (61% confidence at 50% accuracy) and its predictions concentrate (4.4% collapse), so the
+  classes it does predict are predicted conservatively. F1 is the fairer single number.
+
+**Interpretation / wording for the report:** call it the "fog failure" or "divergence on fog", not "fog
+collapse". The old head-fix-on runs gave 1.3% on fog; as published, TENT keeps 26.7%.
+
+### E3: batch-size sweep (mean accuracy, collapse rate in brackets)
+
+| Method | bs 1 (head fix) | bs 2 | bs 4 | bs 16 | bs 64 |
+|---|---|---|---|---|---|
+| No adaptation | 50.1% | 50.1% | 50.1% | 50.1% | 50.1% |
+| Norm | 0.1% (100%) | 9.6% (1.4%) | 32.3% (1.1%) | 50.8% (0.5%) | 54.5% (0.5%) |
+| TENT | 0.1% (100%) | 9.9% (1.5%) | 32.7% (1.1%) | 51.1% (0.5%) | 47.7% (0.5%) |
+
+**Measured**
+- Below batch 64, Norm and TENT are within 0.4 points of each other at every batch size, so the small-batch
+  failure comes from the batch statistics, not from TENT's update.
+- Batch 1: every prediction goes to one class (100% collapse) for both Norm and TENT. Batch 16 is the smallest
+  size that beats no adaptation, and only barely.
+- TENT's fog failure appears only at batch 64: at batch 16, TENT on fog reaches 51.3% (E10 table), close to
+  Norm.
+
+**Interpretation (hypothesis):** at batch 1, LeViT's BatchNorm1d layers normalize over the tokens of a single
+image, which removes per-image information much like instance normalization, so every image ends up looking
+alike to the classifier.
+
+### E4: cost (RTX 3060 Ti)
+
+| Method | batch | plain ms | total ms | p95 ms | fwd / bwd / step ms | images/s plain / adapt | peak MB plain / adapt |
+|---|---|---|---|---|---|---|---|
+| No adaptation | 1 | 15.88 | 15.81 | 19.40 | | 63 / 63 | 200 / 203 |
+| Norm | 1 | 19.14 | 17.35 | 20.13 | | 52 / 58 | 274 / 277 |
+| TENT | 1 | 18.79 | 56.22 | 69.92 | 22.58 / 30.74 / 1.31 | 53 / 18 | 273 / 309 |
+| No adaptation | 64 | 35.24 | 35.47 | 35.69 | | 1816 / 1804 | 2561 / 2564 |
+| Norm | 64 | 35.29 | 37.98 | 38.27 | | 1814 / 1685 | 2636 / 2639 |
+| TENT | 64 | 35.22 | 97.54 | 105.56 | 37.42 / 57.48 / 1.29 | 1817 / 656 | 2635 / 4273 |
+
+**Measured**
+- Norm is nearly free: +7% time per batch at batch 64.
+- TENT costs 2.8× the time per batch at batch 64 (97.5 vs 35.5 ms) and 3.6× at batch 1, and cuts throughput
+  from about 1,800 to 656 images/s. The backward pass is the largest part (57.5 of 97.5 ms).
+- Peak memory rises from 2.6 GB to 4.3 GB at batch 64 (1.6×), almost all of it activations kept for the
+  backward pass (1,822 MB vs 196 MB).
+- The prediction itself is available after the forward pass (37.4 ms at batch 64); the rest is the update.
+
+### E6: over the batch-64 stream (first → last 500-image window)
+
+| Method | corruption | accuracy | entropy |
+|---|---|---|---|
+| Norm | fog | 52.2% → 54.4% | 2.79 → 2.56 |
+| TENT | snow | 42.2% → 47.0% | 3.24 → 3.01 |
+| TENT | frost | 43.6% → 46.0% | 3.35 → 2.94 |
+| TENT | fog | 50.6% → **22.6%** | 2.81 → **4.12** |
+| TENT | brightness | 71.8% → 71.6% | 1.31 → 1.25 |
+
+TENT starts on fog at Norm's level (50.6%) and degrades over the stream; on snow and frost it improves and its
+entropy falls, as intended. At batch 1, collapse is 100% from the first window to the last, on all four
+corruptions. Full table in the summary.
+
+### E7: BatchNorm statistics, and the direction of the shift (2,048 images)
+
+Variance shift by stage (training standard deviations): fog's stem is 1.76 against 0.45–0.56 for the others;
+stages.0 0.59 vs 0.22–0.42; later stages similar across corruptions. `analysis/variance_sign.py` gives the
+direction, mean log(var_test / var_train) over the first 12 BatchNorm layers:
+
+| Layer | snow | frost | fog | brightness |
+|---|---|---|---|---|
+| stem.conv1.bn | −0.72 | −0.85 | **−2.93** | −0.48 |
+| stem.conv2.bn | −0.30 | −0.40 | −1.87 | −0.35 |
+| stem.conv3.bn | −0.14 | −0.37 | −1.28 | −0.06 |
+| stem.conv4.bn | −0.10 | −0.46 | −0.96 | −0.07 |
+| stages.0 (8 layers) | −0.14 to −0.32 | −0.31 to −0.84 | −0.42 to −1.45 | −0.08 to −0.30 |
+
+**Measured**
+- Every value is negative: all four corruptions *shrink* the feature variance compared with training.
+- Fog shrinks it far more: in the first layer the variance is e^−2.93 ≈ 1/19 of training (about 4.3× smaller
+  standard deviation), against 1/2.3 to 1/1.6 for the others. The gap narrows with depth.
+- Noise (one batch's statistics vs the whole split) halves each time the batch size quadruples, as expected,
+  and is largest in the two head layers (0.70–0.73 at batch 1).
+
+**Interpretation:** fog lowers image contrast, so early features vary much less than in training. This is a
+vision explanation for why fog, specifically, is the problem corruption.
+
+### E8: learning-rate sensitivity (TENT, batch 64)
+
+| lr | snow | frost | fog | brightness | mean | vs Norm |
+|---|---|---|---|---|---|---|
+| 0.00001 | 44.2% | 46.8% | 30.9% | 72.4% | 48.6% | −5.9 |
+| 0.000025 | 43.7% | 46.8% | 36.5% | 72.4% | 49.8% | −4.7 |
+| 0.0001 | 44.2% | 46.8% | 29.7% | 72.4% | 48.3% | −6.2 |
+| 0.00025 (published) | 44.8% | 46.9% | 26.7% | 72.4% | 47.7% | −6.8 |
+| 0.001 | 46.1% | 47.9% | 4.0% | 72.5% | 42.6% | −11.9 |
+
+**Measured**
+- No learning rate makes TENT beat Norm on average at batch 64. Even at 1/25 of the published rate, fog is
+  30.9%, below no adaptation (48.3%).
+- There is a trade-off: a larger learning rate helps snow and frost (best at 0.001) and destroys fog (4.0%).
+- Fog is not monotonic in the learning rate (36.5% at 0.000025, 30.9% at 0.00001): with one seed, treat
+  differences of a few points on fog as noisy.
+
+### E9: size of TENT's updates (batch 64)
+
+| Corruption | first gradient | mean gradient | max gradient | mean update | accuracy |
+|---|---|---|---|---|---|
+| snow | 2.3 | 4.91 | 340 | 0.0074 | 44.8% |
+| frost | 2.26 | 2.07 | 3.63 | 0.0023 | 46.9% |
+| fog | **12,800** | 251 | 12,800 | 0.322 | 26.7% |
+| brightness | 1.12 | 1.28 | 7.29 | 0.0015 | 72.4% |
+
+**Measured**
+- On fog the very first gradient is about 12,800, roughly 5,000–11,000× the others, and it is the largest of
+  the stream. The mean update is 40–210× larger than on the other corruptions.
+- Snow has one spike (340) but recovers.
+
+**Interpretation:** E7 + E9 together. Fog shrinks early-layer variance by up to 19×; BatchNorm divides by the
+batch's standard deviation, so the tiny variance amplifies the gradient flowing back to the scale and shift
+parameters. The first update is huge, momentum carries it forward, and the model never recovers (E6: entropy
+rises). This explains why lowering the learning rate (E8) doesn't fix it: the gradient spike is four orders of
+magnitude, far more than the learning-rate range we tried.
+
+### E10: head-fix extension (accuracy; "as published" = E3)
+
+| Method | batch | as published | head fix on | fog, as published | fog, head fix on |
+|---|---|---|---|---|---|
+| Norm | 2 | 9.6% | 12.0% | 8.8% | 11.1% |
+| Norm | 4 | 32.3% | 32.8% | 32.5% | 32.8% |
+| Norm | 16 | 50.8% | 50.8% | 51.5% | 51.7% |
+| Norm | 64 | 54.5% | 54.5% | 54.8% | 54.9% |
+| TENT | 2 | 9.9% | 12.1% | 9.5% | 11.2% |
+| TENT | 4 | 32.7% | 32.9% | 33.0% | 33.1% |
+| TENT | 16 | 51.1% | 50.6% | 51.3% | 49.9% |
+| TENT | 64 | 47.7% | **41.3%** | 26.7% | **1.3%** |
+
+**Measured**
+- At batch 2 the head fix helps slightly (+2.2 to +2.4 points), consistent with the head features becoming ±1
+  without it. At batch 4–16 it makes no meaningful difference (≤ 1.4 points).
+- At batch 64 it only matters for TENT on fog, where it turns 26.7% into 1.3%. Norm is unaffected at every
+  batch size above 2.
+
+**Interpretation:** treating LeViT's BatchNorm-after-pooling layers differently matters little by itself; it
+matters when combined with TENT's unstable fog updates. Adapting the head layers seems to absorb part of the
+fog shift, and freezing them pushes all of it into the earlier layers.
+
+### Open after this round
+- **Why the fog failure appears at batch 64 but not at 16** (51.3% at 16, 26.7% at 64). The learning rate
+  alone doesn't explain it (E8: 1/25 of the rate at batch 64 still fails). Cheap check: rerun E9's gradient
+  logging at batch 16 on fog and compare the first gradient.
+- ResNet-50 baseline (teammate): does ResNet-50 show the same first-update spike on fog? It decides whether the
+  fog failure is specific to LeViT.
+- Only one seed: E13 would show whether the few-point differences on fog in E8 are noise.
+- Figures from `analysis/plots.py` and failure-case images from `analysis/qualitative.py` (include images TENT
+  fixed, not only ones it broke).
+
 
 ---
 

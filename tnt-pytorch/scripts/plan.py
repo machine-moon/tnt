@@ -61,6 +61,13 @@ MODELS = {
         swap_stages=("stem", "stages.0", "stages.1", "stages.2"),
         pooled_bn=True,
     ),
+    "resnet50": ModelPlan(
+        "cfgs/resnet50_weather.yaml",
+        has_batchnorm=True,
+        first_stage=("bn1", "layer1"),
+        last_stage=("layer4",),
+        swap_stages=("bn1", "layer1", "layer2", "layer3", "layer4"),
+    ),
     "mobilenetv2": ModelPlan(
         "cfgs/mobilenetv2_weather.yaml",
         has_batchnorm=True,

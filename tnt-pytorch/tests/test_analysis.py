@@ -100,6 +100,23 @@ def test_bn_analysis_reports_shift_and_noise_that_shrinks_with_batch_size(tmp_pa
         run_bn_analysis(_tiny_config(tmp_path / "x", batch_size=6), tmp_path / "x" / "o", (4,))
 
 
+def test_resnet50_plan_never_uses_the_head_fix() -> None:
+    resnet = _plan("--model", "resnet50")
+    lines = [line for line in resnet.splitlines() if not line.startswith("#")]
+    assert not any(
+        "freeze_pooled_bn" in line for line in lines
+    )  # no BatchNorm after pooling: TENT runs as published at every batch size
+    for expected in (
+        "resnet50_e2_norm",
+        "resnet50_e3_tent_bs1 ",
+        "resnet50_e4_tent_bs1 ",
+        "resnet50_e7_bnstats",
+        "resnet50_e9_tent_grad_bs64",
+    ):
+        assert expected in resnet, expected
+    assert "resnet50_e10" not in resnet and "resnet50_e11" not in resnet
+
+
 def test_plan_prints_runs_for_every_model() -> None:
     levit = _plan("--model", "levit")
     for expected in (
