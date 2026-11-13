@@ -200,7 +200,11 @@ def e3_table(rows: list[dict[str, Any]], models: list[str]) -> str:
         for method in METHODS[1:]:
             if method in found[m]:
                 body.append([m, LABELS[method], *[found[m][method].get(b, "-") for b in ordered]])
-    note = "\n\nCells: mean accuracy (collapse rate). No adaptation does not depend on batch size (E2's run)."
+    note = (
+        "\n\nCells: mean accuracy (collapse rate). No adaptation does not depend on batch size (E2's run). All "
+        "runs are TENT as published, except batch 1 on models with BatchNorm after pooling (LeViT), which needs the "
+        "head fix."
+    )
     return table(["model", "method", *[f"bs {b}" for b in ordered]], body) + note
 
 
@@ -420,28 +424,39 @@ def e9_table(rows: list[dict[str, Any]], models: list[str]) -> str:
 
 
 def e10_table(rows: list[dict[str, Any]], models: list[str]) -> str:
-    pattern = re.compile(r"_e10_tent_nofix_bs(?P<batch>\d+)$")
+    """Head fix ON (E10) vs TENT as published, head fix off (E3), per method and batch size."""
+    pattern = re.compile(r"_e10_(?P<method>\w+?)_headfix_bs(?P<batch>\d+)$")
     body = []
     for m in models:
-        for run in sorted({r["run"] for r in rows if r["run"].startswith(f"{m}_e10_")}):
-            match = pattern.search(run)
-            if not match:
-                continue
-            batch = match["batch"]
-            with_fix = f"{m}_e3_tent_bs{batch}"
+        found = sorted(
+            (
+                (match["method"], int(match["batch"]), run)
+                for run in {r["run"] for r in rows}
+                if (match := pattern.search(run)) and run.startswith(f"{m}_")
+            ),
+            key=lambda item: (METHODS.index(item[0]) if item[0] in METHODS else 9, item[1]),
+        )
+        for method, batch, run in found:
+            published = f"{m}_e3_{method}_bs{batch}"
             body.append(
                 [
                     m,
-                    batch,
-                    accuracy_cell(rows, with_fix),
+                    LABELS.get(method, method),
+                    str(batch),
+                    accuracy_cell(rows, published),
                     accuracy_cell(rows, run),
-                    pct(mean(r["collapse_rate"] for r in select(rows, run=run))),
+                    accuracy_cell(rows, published, "fog"),
+                    accuracy_cell(rows, run, "fog"),
                 ]
             )
     if not body:
         return missing("E10")
-    note = "\n\nBatch 1 without the head fix does not run: PyTorch raises an error (one value per channel)."
-    return table(["model", "batch", "TENT with head fix (E3)", "TENT without", "collapse without"], body) + note
+    note = (
+        "\n\nAs published = E3 (head fix off). At batch 1 TENT cannot run without the head fix (PyTorch raises an "
+        "error), so E3's batch-1 runs use it and there is nothing to compare."
+    )
+    header = ["model", "method", "batch", "as published", "head fix on", "fog, as published", "fog, head fix on"]
+    return table(header, body) + note
 
 
 def e11_table(rows: list[dict[str, Any]], models: list[str]) -> str:

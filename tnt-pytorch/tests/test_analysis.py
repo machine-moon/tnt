@@ -113,11 +113,20 @@ def test_plan_prints_runs_for_every_model() -> None:
         "adapt.lr=0.00001",
         "levit_e9_tent_grad_bs64",
         "experiment.log_gradients=true",
-        "levit_e10_tent_nofix_bs2",
-        "experiment.freeze_pooled_bn=false",
+        "levit_e10_tent_headfix_bs2",
+        "levit_e10_norm_headfix_bs64",
     ):
         assert expected in levit, expected
-    assert "levit_e10_tent_nofix_bs1" not in levit and "batch 1 is not run" in levit
+    # TENT as published everywhere, except batch 1 on LeViT, where it cannot run without the head fix
+    lines = [line for line in levit.splitlines() if not line.startswith("#")]
+    with_fix = [line for line in lines if "experiment.freeze_pooled_bn=true" in line]
+    assert all("_bs1 " in line or "_headfix_" in line for line in with_fix)
+    assert any("levit_e3_tent_bs1 " in line for line in with_fix) and any(
+        "levit_e4_norm_bs1 " in line for line in with_fix
+    )
+    assert not any("levit_e3_tent_bs2 " in line for line in with_fix)
+    assert not any("e4_source" in line for line in with_fix)
+    assert "levit_e10_tent_headfix_bs1 " not in levit
     assert "levit_e11" not in levit and "levit_e12" not in levit and "levit_e13" not in levit  # E11: LayerNorm only
     for gone in ("e5a", "e5b", "e5c", "modified", "blend", "adapt_every", "skip_examples"):
         assert gone not in levit, gone
@@ -151,7 +160,8 @@ def test_model_configs_load_with_pinned_tags() -> None:
         config, exp = load_experiment(ROOT / "cfgs" / f"{name}_weather.yaml")
         assert config.model.name == tag
         assert config.data.severities == (5,) and config.data.num_examples == 10000
-        assert exp.freeze_pooled_bn and exp.lr_scale_batch and exp.track_norm == track
+        assert not exp.freeze_pooled_bn  # TENT as published by default
+        assert exp.lr_scale_batch and exp.track_norm == track
     assert not (ROOT / "cfgs" / "resnet50_weather.yaml").exists()
 
 
@@ -164,7 +174,7 @@ def test_summary_builds_from_real_runs(tmp_path: Path) -> None:
         ("tiny_e3_tent_bs1", "tent", ExperimentConfig(track_norm="features.4")),
         ("tiny_e8_tent_lr1e-05", "tent", ExperimentConfig()),
         ("tiny_e9_tent_grad_bs64", "tent", ExperimentConfig(log_gradients=True)),
-        ("tiny_e10_tent_nofix_bs1", "tent", ExperimentConfig(freeze_pooled_bn=False)),
+        ("tiny_e10_tent_headfix_bs1", "tent", ExperimentConfig(freeze_pooled_bn=True)),
         (
             "tiny_e11_tent_nofinal_bs1",
             "tent",

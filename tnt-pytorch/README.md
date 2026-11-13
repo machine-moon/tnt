@@ -82,10 +82,12 @@ modifications, on the ImageNet-C weather subset (snow, frost, fog, brightness). 
 - **Norm** baseline (`adapt.method: norm`): BatchNorm statistics from the test batch, no gradient step.
   It is TENT's first half, so comparing it with TENT separates the effect of the statistics from the
   effect of the update.
-- **Head fix** (`experiment.freeze_pooled_bn: true`, the default): BatchNorm layers that see one value
-  per image (BatchNorm after pooling, LeViT's two heads) keep their training statistics and are not
-  trained. Without it LeViT crashes at batch size 1 and collapses every head feature to ±1 at batch 2.
-  The layers are found by a dry forward pass, not by name. Experiment 10 turns it off.
+- **Head fix** (`experiment.freeze_pooled_bn: true`; **off by default**, so every run is TENT as published):
+  BatchNorm layers that see one value per image (BatchNorm after pooling, LeViT's two heads) keep their
+  training statistics and are not trained. It's used only where TENT can't run without it: LeViT at batch
+  size 1, where PyTorch raises an error. `scripts/plan.py` turns it on for those runs and labels them.
+  Experiment 10 turns it on at larger batches to measure what it changes. The layers are found by a dry
+  forward pass, not by name.
 - **Per-run metrics**: accuracy, entropy (TENT's loss), collapse rate (share of predictions in the most
   common class) and mean confidence, plus per-image predictions in stream order, from which
   `analysis/summarize.py` computes macro precision, recall and F1 and accuracy/entropy over the stream.

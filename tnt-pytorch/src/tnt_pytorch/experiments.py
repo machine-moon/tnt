@@ -98,10 +98,11 @@ class ExperimentConfig:
     """Options on top of ``Config`` for the plan's experiments."""
 
     name: str | None = None
-    # Head fix (model setup, not a change to TENT): BatchNorm layers that see one value per image
-    # (BatchNorm after pooling, LeViT's two heads) keep their training statistics and are not trained.
-    # Without it LeViT crashes at batch 1 and gives +-1 features at batch 2. Experiment 10 sets False.
-    freeze_pooled_bn: bool = True
+    # Head fix (off by default, so runs are TENT as published): BatchNorm layers that see one value per
+    # image (BatchNorm after pooling, LeViT's two heads) keep their training statistics and are not
+    # trained. Only needed where TENT cannot run without it: LeViT at batch 1 (PyTorch raises an error).
+    # Experiment 10 turns it on at larger batches to measure what it changes.
+    freeze_pooled_bn: bool = False
     # Diagnostic ablations (experiment 11, optional "which layers matter" runs): train only normalization
     # layers under these module-name prefixes (None = all), and never those under frozen_prefixes.
     trainable_prefixes: tuple[str, ...] | None = None
@@ -137,8 +138,8 @@ def variant_label(config: Config, exp: ExperimentConfig) -> str:
     if config.adapt.method in ("norm", "tent"):
         if exp.bn_source_prefixes:
             parts.append("src:" + "+".join(exp.bn_source_prefixes))
-        if not exp.freeze_pooled_bn:
-            parts.append("pooledbn-batch")
+        if exp.freeze_pooled_bn:
+            parts.append("headfix")
     if config.adapt.method != "tent":
         return "+".join([config.adapt.method, *parts])
     if exp.trainable_prefixes:

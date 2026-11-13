@@ -31,7 +31,7 @@ runtime:
   amp: false
   output_dir: outputs
 experiment:
-  freeze_pooled_bn: true    # head fix: BatchNorm after pooling keeps training statistics, not trained
+  freeze_pooled_bn: false   # TENT as published; the head fix (true) is only used where TENT cannot run (LeViT, batch 1)
   lr_scale_batch: true
   track_norm: null
   warmup_batches: 10

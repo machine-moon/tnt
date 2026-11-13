@@ -166,23 +166,31 @@ def _config(tmp_path: Path, *, method: str = "tent", batch_size: int = 2, source
 
 def test_runner_freezes_the_pooled_head_and_labels_variants(tmp_path: Path) -> None:
     config = _config(tmp_path, batch_size=1, source="custom")
-    exp = ExperimentConfig()
+    exp = ExperimentConfig(freeze_pooled_bn=True)
     result = run_experiment(config, exp)
     info = result["info"]
     assert info["pooled_bn_layers"] == ["head_bn"] and info["fixed_statistics_layers"] == 1
     assert info["parameters"] == ["features.1.weight", "features.1.bias"]  # the head fix: head_bn not trained
     assert info["model_size"]["norm_layers_by_type"] == {"BatchNorm1d": 1, "BatchNorm2d": 1}
-    assert variant_label(config, exp) == "full"
-    assert variant_label(config, ExperimentConfig(freeze_pooled_bn=False)) == "pooledbn-batch"
+    assert variant_label(config, exp) == "headfix"
+    assert variant_label(config, ExperimentConfig()) == "full"  # the default: TENT as published
     norm_config = _config(tmp_path / "n", method="norm")
     assert variant_label(norm_config, ExperimentConfig(bn_source_prefixes=("features",))) == "norm+src:features"
 
 
-def test_head_fix_off_fails_at_batch_one(tmp_path: Path) -> None:
-    """Experiment 10 at batch 1: TENT as published cannot run on BatchNorm after pooling."""
+def test_tent_as_published_fails_at_batch_one_without_the_head_fix(tmp_path: Path) -> None:
+    """The default (TENT as published) cannot run on BatchNorm after pooling at batch 1; the head fix can."""
     config = _config(tmp_path, batch_size=1, source="custom")
     with pytest.raises(ValueError, match="Expected more than 1 value per channel"):
-        run_experiment(config, ExperimentConfig(freeze_pooled_bn=False))
+        run_experiment(config, ExperimentConfig())
+    fixed = run_experiment(
+        _config(tmp_path / "f", batch_size=1, source="custom"), ExperimentConfig(freeze_pooled_bn=True)
+    )
+    assert fixed["info"]["pooled_bn_layers"] == ["head_bn"]
+    # at batch 2 TENT as published runs, with the pooled layer on batch statistics and trained
+    published = run_experiment(_config(tmp_path / "p", batch_size=2, source="custom"), ExperimentConfig())
+    assert published["info"]["pooled_bn_layers"] == []
+    assert "head_bn.weight" in published["info"]["parameters"]
 
 
 def test_profile_writes_three_timings_and_memory_split(tmp_path: Path) -> None:

@@ -7,9 +7,9 @@ channel when training", and at batch 2 every feature becomes exactly +1 or -1.
 
 Two per-layer exceptions, both optional; every other BatchNorm layer behaves exactly as in TENT:
 
-* ``freeze_pooled=True`` (the head fix, experiment 10 turns it off): BatchNorm layers that see one value
-  per image keep their training statistics. They are found by a dry forward pass, so no layer names
-  are hard-coded. ``setup_adaptation`` also stops training their scale and shift.
+* ``freeze_pooled=True`` (the head fix; off by default, used at batch 1 and in experiment 10): BatchNorm
+  layers that see one value per image keep their training statistics. They are found by a dry forward
+  pass, so no layer names are hard-coded. ``setup_adaptation`` also stops training their scale and shift.
 * ``source_prefixes`` (optional stage swap): BatchNorm layers under these module-name prefixes keep
   their training statistics, e.g. one stage at a time, to see which stage's batch statistics hurt most.
 

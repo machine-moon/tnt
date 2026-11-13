@@ -95,7 +95,7 @@ If both LayerNorm models behave alike and differently from both BatchNorm models
 - BatchNorm after every linear layer, including the q/k/v projections inside attention (`Linear` + `BatchNorm1d`). 64 BatchNorm layers in total, counted by type.
 - **Token BatchNorms** see `[batch × tokens, channels]`, so they still have many values per channel at batch 1 (196 → 49 → 16 tokens across the three stages).
 - **Two heads** (`head` and `head_dist`, from distillation training), averaged at test time. TENT's loss runs on the averaged logits.
-- **Head fix (required to run at all):** each head is `BatchNorm1d(512)` + `Linear` on the pooled vector. At batch 1 in adaptation mode it crashes ("Expected more than 1 value per channel when training"). At batch 2 every feature becomes exactly ±1. Both head BatchNorms keep their training statistics and aren't adapted. This is model setup, not a change to TENT's algorithm: without it TENT can't run on LeViT at small batches. It's on by default (`experiment.freeze_pooled_bn`), and E10 shows what happens without it.
+- **Head fix (used only at batch 1):** each head is `BatchNorm1d(512)` + `Linear` on the pooled vector. At batch 1 in adaptation mode TENT crashes ("Expected more than 1 value per channel when training"). The head fix keeps both head BatchNorms on their training statistics and doesn't adapt them. It's **off by default**, so every run is TENT as published, and it's turned on only for LeViT's batch-1 runs, where TENT can't run without it. E10 turns it on at batch 2, 4, 16 and 64 to measure what it changes. (It does change results: at batch 64, TENT on fog gets 1.3% with it and 26.7% without it, so it must not be applied where TENT can run without it.)
 
 **ViT-B/16 specifics**
 - 86M parameters: the heaviest model, about 3× ConvNeXt-Tiny's compute. TENT's backward pass at batch 64 needs mixed precision to fit in 8 GB; the config has `amp: true`. Check memory in E1, and give it its own GPU.
@@ -209,7 +209,7 @@ Experiment numbers match the IDs in `scripts/plan.py`. Number 5 is unused: it he
 | 7 | **BatchNorm statistics by layer:** shift (training vs test) and noise (batch vs test) at batch 1, 4, 16, 64, by stage, all four corruptions. Compare fog with the other three, and LeViT with ResNet-50 | ResNet-50, LeViT | Figure 4 | Ready (`bnstats`) | Core |
 | 8 | **Learning-rate sensitivity:** TENT at lr 1e-5, 2.5e-5, 1e-4, 2.5e-4, 1e-3, batch 64 | All | Figure 5: accuracy vs lr, one line per corruption, Norm dashed | Ready (`plan.py --only E8`) | Core |
 | 9 | **Gradient size per update:** the norm of TENT's gradient and of each parameter change, every update, all four corruptions (fog compared with the other three) | ResNet-50, LeViT (ConvNeXt and ViT-B if time) | Explains failures together with E7 | Ready (`experiment.log_gradients`) | Core |
-| 10 | **Head-fix ablation:** LeViT at batch 2, 4 and 64 with `experiment.freeze_pooled_bn=false` (batch 1 isn't run: it crashes without the fix, which is itself the result) | LeViT | One line in Table 1 or the text (M2) | Ready | Core (cheap) |
+| 10 | **Head-fix ablation:** Norm and TENT on LeViT with the head fix **on** at batch 2, 4, 16 and 64, compared with E3 (TENT as published, head fix off). Batch 1 has nothing to compare: TENT can't run there without the fix | LeViT | One line in Table 1 or the text (M2) | Ready | Core (cheap) |
 | 11 | **Confidence-shortcut test:** TENT with the final norm frozen vs plain TENT, at batch 1, 4, 16 | ConvNeXt, ViT-B | M4: does freezing it stop entropy falling without accuracy gain, and is the effect the same in a CNN and a transformer? This is a diagnostic ablation; the main results use plain TENT | Ready (`plan.py --only E11` on the LayerNorm models) | Core (cheap) |
 | 12 | **Severity sweep on fog:** severities 1–5 | ResNet-50, LeViT | At what shift strength failures start | Ready, if the other severities are on disk | Optional |
 | 13 | **Seed repeats:** E2 with seeds 1 and 2 | All | Error bars on Table 1; backs the "within noise" threshold | Ready | Optional (recommended) |
@@ -271,7 +271,7 @@ ResNet-50 hasn't been run yet; it's what shows whether the collapse is specific 
 - On the **LayerNorm models (ConvNeXt, ViT-B)**, TENT's gain at batch 64 is smaller than on ResNet-50 (no statistics to adapt), but they degrade less at small batches (no batch statistics to go noisy).
 - **ConvNeXt behaves more like ViT-B than like ResNet-50** under TENT, i.e. normalization type matters more than CNN vs transformer.
 - On **ConvNeXt and ViT-B**, TENT raises the final norm's scale and the confidence faster than accuracy (the confidence shortcut), and freezing that layer reduces it (E11).
-- Without the head fix, **LeViT** at batch 2 drops to near-chance accuracy (E10).
+- The head fix changes TENT's results on **LeViT** even where TENT can run without it (E10).
 - On the **BatchNorm models**, TENT fails at small batches (batch 1–2), and Norm fails there too, so the failure starts in the statistics.
 
 Either outcome of each is a valid finding.
@@ -295,7 +295,7 @@ Either outcome of each is a valid finding.
 
 **Mechanisms (section 4A)**
 8. Why does LeViT collapse on fog in particular (E7, E9, E12)?
-9. What does the head fix prevent (E10)?
+9. What does the head fix change, and why does it make the fog collapse worse (E10)?
 10. Does the final norm's scale rise without accuracy on ConvNeXt and ViT-B, and does freezing it help (E6, E11)? Is it the same in the CNN and the transformer?
 11. How sensitive is each model to TENT's learning rate, and does that follow the normalization type (E8)?
 
@@ -432,7 +432,7 @@ The analysis section gets more space than before: without modifications, the inv
 | LayerNorm | Normalizes each image (or token, or position) by its own statistics, so it doesn't depend on batch size |
 | Training statistics | The mean and variance BatchNorm stored during training |
 | Norm (method) | BatchNorm with test-batch statistics, no gradient update: the first half of TENT |
-| Head fix | Keeping BatchNorm layers that see one value per image on training statistics, so TENT can run at small batches |
+| Head fix | Keeping BatchNorm layers that see one value per image on training statistics, so TENT can run at batch 1. Off by default; used only where TENT can't run without it |
 | LayerScale | A learned per-channel scale at the end of each ConvNeXt block. Not a normalization layer, so TENT doesn't adapt it |
 | Entropy | How spread out a prediction is across classes. Low = confident, high = unsure. TENT minimizes it |
 | Collapse | Adaptation driving the model to wrong predictions for everything: either onto a few classes (confident) or toward uniform (uncertain) |

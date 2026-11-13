@@ -19,8 +19,8 @@ project plan, section 8 (number 5 is unused: it held the dropped modification ex
   E7   per-layer BatchNorm statistics (`bnstats` command), BatchNorm models only
   E8   learning-rate sensitivity: TENT at batch 64 with lr 1e-5, 2.5e-5, 1e-4, 2.5e-4, 1e-3
   E9   gradient size: TENT at batch 64 logging the gradient norm and parameter change of every update
-  E10  head-fix ablation (models with BatchNorm after pooling, e.g. LeViT): TENT with the head fix off at
-       batch 2, 4, 64 (batch 1 cannot run without it: PyTorch raises an error)
+  E10  head-fix ablation (models with BatchNorm after pooling, e.g. LeViT): Norm and TENT with the head fix
+       ON at batch 2, 4, 16, 64, to compare with E3 (TENT as published, head fix off)
   E11  confidence-shortcut test (models with a final norm before the classifier): TENT with that norm
        frozen, at batch 1, 4, 16 (plain TENT at the same batch sizes is E3)
   E12  OPTIONAL severity sweep: no adaptation / Norm / TENT at severities 1-4, batch 64 (5 is E2). Needs
@@ -29,6 +29,8 @@ project plan, section 8 (number 5 is unused: it held the dropped modification ex
   A    OPTIONAL which layers matter: stage swap (Norm at batch 1, one stage at a time on training
        statistics, BatchNorm models) and adapting one part at a time (TENT at batch 1, 4, 16)
 
+Every run is TENT as published (head fix off), except at batch 1 on models with BatchNorm after pooling
+(LeViT), where TENT cannot run without the head fix: PyTorch raises an error. Those runs turn it on and say so.
 Models without BatchNorm skip Norm, E7 and the stage swap: for them Norm is no adaptation.
 """
 
@@ -47,7 +49,7 @@ class ModelPlan:
     last_stage: tuple[str, ...]  # option A: final stage (heads with the head fix excluded)
     final_norm: str | None = None  # E11 / confidence shortcut: the norm layer right before the classifier
     swap_stages: tuple[str, ...] = ()  # option A stage swap (BatchNorm models)
-    pooled_bn: bool = False  # has BatchNorm after pooling, so the head fix applies (E10)
+    pooled_bn: bool = False  # has BatchNorm after pooling: needs the head fix at batch 1; E10 applies
 
 
 MODELS = {
@@ -115,7 +117,7 @@ def main() -> int:
     parser.add_argument("--batch-sizes", default="1,2,4,16,64", help="E3 sweep")
     parser.add_argument("--profile-batches", default="1,64", help="E4")
     parser.add_argument("--lrs", default="0.00001,0.000025,0.0001,0.00025,0.001", help="E8 learning rates")
-    parser.add_argument("--head-fix-batches", default="2,4,64", help="E10")
+    parser.add_argument("--head-fix-batches", default="2,4,16,64", help="E10")
     parser.add_argument("--small-batches", default="1,4,16", help="E11 and option A")
     parser.add_argument("--severities", default="1,2,3,4", help="E12 (severity 5 is E2)")
     parser.add_argument("--seeds", default="1,2", help="E13 (seed 0 is E2)")
@@ -158,6 +160,14 @@ def main() -> int:
     if plan.has_batchnorm:
         methods.insert(0, ("norm", norm))
     with_source = [("source", source), *methods]
+    head_fix = ["experiment.freeze_pooled_bn=true"]
+
+    def batch_overrides(batch: int) -> list[str]:
+        """Batch size, plus the head fix where TENT/Norm cannot run without it (BatchNorm after pooling, batch 1)."""
+        return [f"data.batch_size={batch}", *(head_fix if plan.pooled_bn and batch == 1 else [])]
+
+    def fix_note(batch: int) -> str:
+        return " (head fix on: TENT cannot run at batch 1 without it)" if plan.pooled_bn and batch == 1 else ""
 
     check = [f"data.num_examples={args.check_subset}"]
     for method, overrides in with_source:
@@ -170,15 +180,21 @@ def main() -> int:
 
     for batch in ints(args.batch_sizes):
         for method, overrides in methods:
-            add("E3", f"{method}, batch {batch}", f"e3_{method}_bs{batch}", [*overrides, f"data.batch_size={batch}"])
+            add(
+                "E3",
+                f"{method}, batch {batch}{fix_note(batch)}",
+                f"e3_{method}_bs{batch}",
+                [*overrides, *batch_overrides(batch)],
+            )
 
     for batch in ints(args.profile_batches):
         for method, overrides in with_source:
+            fixed = method != "source"  # no adaptation never uses the head fix
             add(
                 "E4",
-                f"cost profile: {method}, batch {batch}",
+                f"cost profile: {method}, batch {batch}{fix_note(batch) if fixed else ''}",
                 f"e4_{method}_bs{batch}",
-                [*overrides, f"data.batch_size={batch}"],
+                [*overrides, *(batch_overrides(batch) if fixed else [f"data.batch_size={batch}"])],
                 kind="profile",
             )
 
@@ -206,14 +222,15 @@ def main() -> int:
     )
 
     if plan.pooled_bn:
-        note("E10", "batch 1 is not run: without the head fix PyTorch raises an error (report it as the result)")
+        note("E10", "compare with E3 (head fix off). At batch 1 the fix is always on, since TENT can't run without it")
         for batch in ints(args.head_fix_batches):
-            add(
-                "E10",
-                f"TENT with the head fix off, batch {batch}",
-                f"e10_tent_nofix_bs{batch}",
-                [*tent, "experiment.freeze_pooled_bn=false", f"data.batch_size={batch}"],
-            )
+            for method, overrides in methods:
+                add(
+                    "E10",
+                    f"{method} with the head fix ON, batch {batch}",
+                    f"e10_{method}_headfix_bs{batch}",
+                    [*overrides, *head_fix, f"data.batch_size={batch}"],
+                )
     else:
         note("E10", f"skipped: {args.model} has no BatchNorm after pooling")
 
@@ -228,7 +245,7 @@ def main() -> int:
                     *tent,
                     f"experiment.frozen_prefixes=[{plan.final_norm}]",
                     f"experiment.track_norm={plan.final_norm}",
-                    f"data.batch_size={batch}",
+                    *batch_overrides(batch),
                 ],
             )
     else:
@@ -264,7 +281,7 @@ def main() -> int:
                 "A",
                 f"stage swap: Norm at batch 1 with {stage} on training statistics",
                 f"a_swap_{stage.replace('.', '')}_bs1",
-                [*norm, "data.batch_size=1", f"experiment.bn_source_prefixes=[{stage}]"],
+                [*norm, *batch_overrides(1), f"experiment.bn_source_prefixes=[{stage}]"],
             )
     selections: list[tuple[str, list[str]]] = [
         ("last", [f"experiment.trainable_prefixes=[{','.join(plan.last_stage)}]"]),
@@ -277,7 +294,7 @@ def main() -> int:
                 "A",
                 f"adapt only some layers: {label}, batch {batch}",
                 f"a_layers_{label}_bs{batch}",
-                [*tent, *overrides, f"data.batch_size={batch}"],
+                [*tent, *overrides, *batch_overrides(batch)],
             )
     print("\n".join(out))
     return 0
