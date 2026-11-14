@@ -575,7 +575,7 @@ def option_a(rows: list[dict[str, Any]], models: list[str]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--outputs", type=Path, default=Path("outputs"))
-    parser.add_argument("--models", default="levit,mobilenetv2,edgenext,vitb")
+    parser.add_argument("--models", default="resnet50,convnext,vitb,levit")
     args = parser.parse_args()
     rows = load_metrics(args.outputs)
     profiles = load_profiles(args.outputs)

@@ -1,7 +1,7 @@
 """Report figures from ``outputs/``: needs matplotlib.
 
     uv run --no-sync --with matplotlib python analysis/plots.py [--outputs outputs] \\
-        [--models levit,mobilenetv2,edgenext]
+        [--models resnet50,convnext,vitb,levit]
 
 Figure 1  e3_batch_size_sweep.png   accuracy vs batch size, one line per method, one panel per model
 Figure 3b e6_stream.png             accuracy and entropy over the batch-64 stream, per corruption (E2)
@@ -260,7 +260,7 @@ def fig_bn(outputs: Path, models: list[str], out: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--outputs", type=Path, default=Path("outputs"))
-    parser.add_argument("--models", default="levit,mobilenetv2,edgenext,vitb")
+    parser.add_argument("--models", default="resnet50,convnext,vitb,levit")
     args = parser.parse_args()
     rows = load_metrics(args.outputs)
     models = [m.strip() for m in args.models.split(",") if m.strip()]

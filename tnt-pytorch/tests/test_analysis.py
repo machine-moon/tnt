@@ -175,6 +175,7 @@ def test_model_configs_load_with_pinned_tags() -> None:
 
     for name, tag, track in (
         ("levit", "levit_256.fb_dist_in1k", None),
+        ("resnet50", "resnet50.tv_in1k", None),  # the original V1 weights TENT's paper used, not tv2_in1k
         ("mobilenetv2", "mobilenetv2_100.ra_in1k", None),
         ("edgenext", "edgenext_small.usi_in1k", "head.norm"),
         ("vitb", "vit_base_patch16_224.orig_in21k_ft_in1k", "norm"),
@@ -184,7 +185,6 @@ def test_model_configs_load_with_pinned_tags() -> None:
         assert config.data.severities == (5,) and config.data.num_examples == 10000
         assert not exp.freeze_pooled_bn  # TENT as published by default
         assert exp.lr_scale_batch and exp.track_norm == track
-    assert not (ROOT / "cfgs" / "resnet50_weather.yaml").exists()
 
 
 def test_summary_builds_from_real_runs(tmp_path: Path) -> None:
