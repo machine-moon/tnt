@@ -658,12 +658,17 @@ Over the stream (first to last 500-image window): TENT fog 50.6% to 26.0% with e
 entropy it minimizes); TENT snow 42.2% to 42.4% while entropy falls 3.24 to 2.24 (Norm snow reaches 48.2%); TENT frost
 43.6% to 55.2% (Norm 50.6%); TENT brightness 71.8% to 76.8% (Norm 75.8%).
 
+**Caution:** each window is 500 images, so one window's accuracy is uncertain by about 2 points and the difference of two
+windows by about 3. Window numbers are reliable only for large gaps (fog, and ResNet-50's snow, frost and fog); for small
+differences use the full-stream accuracies. Norm has no memory, so its first-to-last change shows image difficulty, not
+adaptation: only the TENT-minus-Norm gap reflects adaptation. A 5,000-image binning would be more reliable.
+
 **Measured:** a five times longer stream does not rescue LeViT: fog stays at 24.4% and the mean is 7.2 points below
-Norm (6.8 at 10,000 images). TENT ends ahead of Norm on frost and brightness, behind on snow and fog. ResNet-50's gain
+Norm (6.8 at 10,000 images). Over the full stream TENT is +2.0 over Norm on frost, +0.3 on brightness (within noise), -1.0 on snow and -29.9 on fog. ResNet-50's gain
 over Norm doubled with the longer stream (+4.2 to +8.2); LeViT's did not.
 
-**Interpretation:** the 10,000-image numbers do not hide a TENT advantage on LeViT. On snow, TENT gets more confident
-without getting more accurate, which is the risk of an entropy objective.
+**Interpretation:** the 10,000-image numbers do not hide a TENT advantage on LeViT. On snow, TENT's entropy falls (3.24 to 2.24) while its
+accuracy is not above Norm's (43.4% against 44.4% over the full stream), which is the risk of an entropy objective.
 
 #### Still open
 - Why LeViT's early-layer fog gradient is so large (about 12,800, against about 6 on ResNet-50). Where and how big are
@@ -841,6 +846,35 @@ snow and frost, and the other models' TENT-vs-Norm gaps, could grow with a longe
 - ConvNeXt-Tiny and ViT-B (teammates).
 
 ---
+
+## Norm and TENT: sources and implementation check (2026-11-13, Ashwin)
+
+What our "Norm" is and where it comes from. Read through a text-extraction tool (abstracts and method sections, plus the
+authors' code on GitHub); **check quotes against the PDFs before citing**.
+
+| Source | What it does | Relation to our Norm |
+|---|---|---|
+| AdaBN, Li et al. 2016 (arXiv 1603.04779) | Replaces each BatchNorm layer's source statistics with the target domain's, computed once over the target data and then fixed; parameter-free | Origin of the idea; statistics are fixed per domain, ours are per batch |
+| Schneider et al., NeurIPS 2020 (arXiv 2006.16971) | Per test batch, mixes training statistics (as a prior, pseudo sample size N) with the batch's; N = 0 uses the batch only ("training mode for all BN layers"); no gradient updates; works with few samples | Our Norm = their method with N = 0 |
+| Nado et al. 2020 (arXiv 2006.10963) | Prediction-time batch normalization: statistics recomputed for each test batch, no gradient updates, no mixing; studied down to about 100 images per batch | Our Norm. Our batch 1 to 16 results (E3) go below what they studied |
+| Wang et al., ICLR 2021 (TENT, arXiv 2006.10726) | TENT = test-batch statistics ("the statistics are estimated from the data") plus entropy-minimizing updates of scale and shift (gamma, beta); the "BN" baseline in its tables cites Schneider and Nado | Norm is TENT's first half and its BN baseline |
+
+**Comparison with the authors' code** (github.com/DequanWang/tent: `norm.py`, `tent.py`, read directly):
+- Same: Norm sets every BatchNorm layer to training mode (batch statistics in the forward pass) with eps 1e-5 and momentum 0.1, and
+  leaves running buffers on by default (they update but do not affect the output in training mode). TENT removes the running
+  buffers (`track_running_stats = False`, running mean and variance `None`), trains only scale and shift, returns the prediction
+  from before `optimizer.step()`, and defaults to `steps=1`, `episodic=False`. Ours matches on each point.
+- Different: (1) their code handles only `nn.BatchNorm2d`; ours handles every normalization type, which LeViT (60 BatchNorm1d, 4
+  BatchNorm2d) and the LayerNorm models need. Their code on LeViT would adapt only the 4 BatchNorm2d stem layers. We follow the
+  paper's description of adapting all normalization layers. (2) their TENT calls `model.train()` on the whole model; ours puts
+  only the normalization layers in training mode. (3) their Norm has `reset_stats` and `no_stats` options (default off); ours does not.
+  (4) the repo gives no ImageNet-C settings ("coming soon"), so SGD, momentum 0.9, lr 0.00025 at batch 64 come from the paper.
+- The paper's text says the statistics "are updated by moving averages on the test data". We read this as describing PyTorch's
+  running buffers, which do not change the predictions in training mode (our inference, not stated in the paper).
+
+**Checked on our code** (small model): Norm's output equals normalizing with the batch's own mean and variance by hand; its running
+mean changes between calls but the output does not; TENT's output matches too and has no running buffers. The batch-1 head fix
+and the stage swap (`bn_stats.py`) keep chosen layers on training statistics in evaluation mode; this is used only there.
 
 ## Engineering notes found along the way
 
