@@ -1,7 +1,7 @@
 """Report figures from ``outputs/``: needs matplotlib.
 
     uv run --no-sync --with matplotlib python analysis/plots.py [--outputs outputs] \\
-        [--models resnet50,convnext,vitb,levit]
+        [--models resnet50,convnext,vitb,levit] [--stream-window 500]
 
 Figure 1  e3_batch_size_sweep.png   accuracy vs batch size, one line per method, one panel per model
 Figure 3b e6_stream.png             accuracy and entropy over the batch-64 stream, per corruption (E2)
@@ -27,6 +27,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from common import (  # noqa: E402
+    DEFAULT_STREAM_WINDOW,
     accuracy_per_window,
     has_run,
     load_bn_stats,
@@ -143,7 +144,9 @@ def fig_batch(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
     save(fig, out / "e3_batch_size_sweep.png")
 
 
-def fig_stream(outputs: Path, rows: list[dict[str, Any]], models: list[str], out: Path, window: int = 500) -> None:
+def fig_stream(
+    outputs: Path, rows: list[dict[str, Any]], models: list[str], out: Path, window: int = DEFAULT_STREAM_WINDOW
+) -> None:
     """Figure 3b (experiment 6): accuracy and entropy over the batch-64 stream (E2), one column per
     corruption; one row of panels per model pair (accuracy on top, entropy below)."""
     shown = [m for m in models if has_run(rows, f"{m}_e2_tent")]
@@ -176,7 +179,7 @@ def fig_stream(outputs: Path, rows: list[dict[str, Any]], models: list[str], out
 
 
 def fig_lr(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
-    """Figure 5 (experiment 8): accuracy vs TENT's learning rate, one line per corruption, Norm dashed."""
+    """Figure 5 (experiment 8): accuracy vs TENT's learning rate, one line per corruption."""
     shown = [m for m in models if runs_matching(rows, rf"^{m}_e8_")]
     if not shown:
         return
@@ -192,15 +195,28 @@ def fig_lr(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
             )
             if pts:
                 line(ax, [p[0] for p in pts], [p[1] for p in pts], slot, corruption)
-                norm = [r for r in rows if r["run"] == f"{m}_e2_norm" and r["corruption"] == corruption]
-                if norm:
-                    ax.axhline(100 * norm[0]["accuracy"], color=SERIES[slot], lw=1.0, ls=(0, (4, 3)), alpha=0.8)
+                baseline = next(
+                    (
+                        r
+                        for method in ("norm", "source")
+                        for r in rows
+                        if r["run"] == f"{m}_e2_{method}" and r["corruption"] == corruption
+                    ),
+                    None,
+                )
+                if baseline is not None:
+                    ax.axhline(100 * baseline["accuracy"], color=SERIES[slot], lw=1.0, ls=(0, (4, 3)), alpha=0.8)
         ax.set_xscale("log")
         ax.set_xlabel("TENT learning rate (batch 64)")
         ax.set_ylabel("top-1 accuracy (%)")
         ax.set_title(m, loc="left")
     axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
-    fig.suptitle("Learning-rate sensitivity (dashed: Norm, no update)", x=0.01, ha="left", fontsize=10)
+    fig.suptitle(
+        "Learning-rate sensitivity (dashed: Norm where available, otherwise no adaptation)",
+        x=0.01,
+        ha="left",
+        fontsize=10,
+    )
     save(fig, out / "e8_learning_rate.png")
 
 
@@ -261,13 +277,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--outputs", type=Path, default=Path("outputs"))
     parser.add_argument("--models", default="resnet50,convnext,vitb,levit")
+    parser.add_argument(
+        "--stream-window", type=int, default=DEFAULT_STREAM_WINDOW, help="images per E6 window (default: %(default)s)"
+    )
     args = parser.parse_args()
+    if args.stream_window < 1:
+        parser.error("--stream-window must be positive")
     rows = load_metrics(args.outputs)
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     style()
     out = args.outputs / "figures"
     fig_batch(rows, models, out)
-    fig_stream(args.outputs, rows, models, out)
+    fig_stream(args.outputs, rows, models, out, window=args.stream_window)
     fig_bn(args.outputs, models, out)
     fig_lr(rows, models, out)
     fig_grad(args.outputs, rows, models, out)

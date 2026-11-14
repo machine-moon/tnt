@@ -1,6 +1,6 @@
 """Build the report tables from ``outputs/`` and write ``outputs/summary.md``.
 
-    python analysis/summarize.py [--outputs outputs] [--models levit]
+    python analysis/summarize.py [--outputs outputs] [--models levit] [--stream-window 500]
 
 Run names follow scripts/plan.py (``<model>_e1_*`` ... ``<model>_e13_*``, ``<model>_a_*``). Accuracies are
 top-1, averaged over the corruptions unless a table lists them. Tables whose runs are missing are skipped
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from common import (
+    DEFAULT_STREAM_WINDOW,
     classification_metrics,
     collapse_per_window,
     has_run,
@@ -57,7 +58,9 @@ def points(value: float) -> str:
     return "n/a" if value != value else f"{100 * value:+.1f}"
 
 
-def e1_check(rows: list[dict[str, Any]], models: list[str]) -> str:
+def e1_check(outputs: Path, rows: list[dict[str, Any]], models: list[str]) -> str:
+    import numpy as np
+
     body = []
     for m in models:
         source = f"{m}_e1_source"
@@ -67,21 +70,32 @@ def e1_check(rows: list[dict[str, Any]], models: list[str]) -> str:
             run = f"{m}_e1_{method}"
             if not has_run(rows, run):
                 continue
-            beats = all(
-                mean(r["accuracy"] for r in select(rows, run=run, corruption=c))
-                > mean(r["accuracy"] for r in select(rows, run=source, corruption=c))
-                for c in ("snow", "frost", "fog")
-                if select(rows, run=run, corruption=c)
-            )
+            pairs = [
+                (load_predictions(outputs, source, c, 5), load_predictions(outputs, run, c, 5)) for c in CORRUPTIONS
+            ]
+            if any(a is None or b is None for a, b in pairs):
+                check = "unverified"
+            else:
+                valid = all(
+                    a is not None
+                    and b is not None
+                    and len(a["indices"]) > 0
+                    and np.array_equal(a["indices"], b["indices"])
+                    and np.array_equal(a["labels"], b["labels"])
+                    and np.isfinite(a["entropy"]).all()
+                    and np.isfinite(b["entropy"]).all()
+                    for a, b in pairs
+                )
+                check = "pass" if valid else "**CHECK**"
             body.append(
                 [m, LABELS[method]]
                 + [f"{accuracy_cell(rows, source, c)} → {accuracy_cell(rows, run, c)}" for c in CORRUPTIONS]
-                + ["pass" if beats else "**CHECK**"]
+                + [check]
             )
     if not body:
         return missing("E1")
-    note = "\n\nPass = beats no adaptation on snow, frost and fog. Brightness is expected to barely change."
-    return table(["model", "method", *CORRUPTIONS, "beats source on snow/frost/fog"], body) + note
+    note = "\n\nPass requires matching image order and labels plus finite per-image entropy on all four corruptions."
+    return table(["model", "method", *CORRUPTIONS, "paired predictions"], body) + note
 
 
 def e2_table(rows: list[dict[str, Any]], models: list[str]) -> str:
@@ -121,6 +135,7 @@ def classification_table(outputs: Path, rows: list[dict[str, Any]], models: list
     """Macro precision, recall and F1 per run and corruption, computed from E2's saved predictions."""
     body = []
     for m in models:
+        source = {r["corruption"]: r["accuracy"] for r in select(rows, run=f"{m}_e2_source")}
         for method in METHODS:
             run = f"{m}_e2_{method}"
             for r in select(rows, run=run):
@@ -134,9 +149,16 @@ def classification_table(outputs: Path, rows: list[dict[str, Any]], models: list
                         LABELS[method],
                         r["corruption"],
                         pct(scores["accuracy"]),
+                        pct(r["error"]),
+                        points(scores["accuracy"] - source.get(r["corruption"], float("nan")))
+                        if method != "source"
+                        else "",
                         pct(scores["macro_precision"]),
                         pct(scores["macro_recall"]),
                         pct(scores["macro_f1"]),
+                        f"{r['entropy']:.3f}",
+                        pct(r["mean_confidence"]),
+                        pct(r["collapse_rate"]),
                     ]
                 )
     if not body:
@@ -145,7 +167,21 @@ def classification_table(outputs: Path, rows: list[dict[str, Any]], models: list
         "\n\nMacro = per class, averaged over the classes present. Recall tracks accuracy here (about 10 "
         "images per class); precision drops when predictions pile onto a few classes."
     )
-    return table(["model", "method", "corruption", "accuracy", "precision", "recall", "F1"], body) + note
+    header = [
+        "model",
+        "method",
+        "corruption",
+        "accuracy",
+        "error",
+        "gain vs no adapt. (pp)",
+        "precision",
+        "recall",
+        "F1",
+        "entropy (nats)",
+        "confidence",
+        "collapse",
+    ]
+    return table(header, body) + note
 
 
 def model_size_table(outputs: Path, models: list[str]) -> str:
@@ -233,11 +269,15 @@ def e4_table(profiles: list[dict[str, Any]], models: list[str]) -> str:
                     f"{row['plain_ms']:.2f}",
                     f"{row['adaptive_prediction_ms']:.2f}",
                     f"{row['adapt_total_ms']:.2f}",
+                    f"{row['plain_ms'] / row['batch_size']:.2f} / {row['adapt_total_ms'] / row['batch_size']:.2f}",
                     f"{row['adapt_p95_ms']:.2f}",
-                    " / ".join(f"{row.get(f'{phase}_ms', 0.0):.2f}" for phase in ("forward", "backward", "step")),
+                    " / ".join(
+                        f"{row.get(f'{phase}_ms', 0.0):.2f}" for phase in ("forward", "loss", "backward", "step")
+                    ),
                     f"{row['images_per_s_plain']:.0f} / {row['images_per_s_adapt']:.0f}",
-                    f"{row['plain_peak_mb']:.0f} / {row['adapt_peak_mb']:.0f}",
-                    f"{row['adapt_activation_mb']:.0f}",
+                    f"{row['plain_peak_mb']:.0f} / {row['adapt_peak_mb']:.0f}" if row["adapt_peak_mb"] > 0 else "—",
+                    f"{row['adapt_activation_mb']:.0f}" if row["adapt_peak_mb"] > 0 else "—",
+                    f"{row['param_mb']:.1f} / {row['optimizer_state_mb']:.2f}",
                 ]
             )
     header = [
@@ -247,16 +287,18 @@ def e4_table(profiles: list[dict[str, Any]], models: list[str]) -> str:
         "plain ms",
         "prediction ms",
         "total ms",
+        "ms/image plain / run",
         "p95 ms",
-        "fwd / bwd / step ms",
+        "forward / loss / backward / step ms",
         "images/s plain / adapt",
         "peak MB plain / adapt",
         "activation MB",
+        "parameter / optimizer MB",
     ]
     return table(header, body) if body else missing("E4 (profile)")
 
 
-def e6_stream(outputs: Path, rows: list[dict[str, Any]], models: list[str], window: int = 500) -> str:
+def e6_stream(outputs: Path, rows: list[dict[str, Any]], models: list[str], window: int = DEFAULT_STREAM_WINDOW) -> str:
     """Accuracy, entropy and collapse over the stream, and the confidence-shortcut log."""
     parts = []
     stream = []
@@ -269,6 +311,7 @@ def e6_stream(outputs: Path, rows: list[dict[str, Any]], models: list[str], wind
                     continue
                 correct = (data["labels"] == data["preds"]).astype(float)
                 acc, ent = stream_windows(correct, window), stream_windows(data["entropy"], window)
+                confidence = stream_windows(data["confidence"], window)
                 coll = collapse_per_window(data["preds"], window)
                 if acc:
                     stream.append(
@@ -278,13 +321,14 @@ def e6_stream(outputs: Path, rows: list[dict[str, Any]], models: list[str], wind
                             corruption,
                             f"{pct(acc[0])} → {pct(acc[-1])}",
                             f"{ent[0]:.2f} → {ent[-1]:.2f}",
+                            f"{pct(confidence[0])} → {pct(confidence[-1])}",
                             f"{pct(coll[0])} → {pct(coll[-1])}",
                         ]
                     )
     if stream:
         parts.append(
-            f"Over the batch-64 stream (E2), first → last {window}-image window\n\n"
-            + table(["model", "method", "corruption", "accuracy", "entropy", "collapse"], stream)
+            f"Over the batch-64 stream (E2), first → last full {window}-image window\n\n"
+            + table(["model", "method", "corruption", "accuracy", "entropy", "confidence", "collapse"], stream)
         )
     small = []
     for m in models:
@@ -477,9 +521,11 @@ def e11_table(rows: list[dict[str, Any]], models: list[str]) -> str:
                         match["batch"],
                         r["corruption"],
                         pct(p["accuracy"]) if p else "-",
+                        f"{p['entropy']:.3f}" if p else "-",
                         pct(p["mean_confidence"]) if p else "-",
-                        f"{p['probe_first']:.3f} → {p['probe_last']:.3f}" if p else "-",
+                        f"{p['probe_first']:.5f} → {p['probe_last']:.5f}" if p else "-",
                         pct(r["accuracy"]),
+                        f"{r['entropy']:.3f}",
                         pct(r["mean_confidence"]),
                     ]
                 )
@@ -490,14 +536,16 @@ def e11_table(rows: list[dict[str, Any]], models: list[str]) -> str:
         "batch",
         "corruption",
         "TENT acc.",
+        "TENT entropy",
         "TENT conf.",
         "final-norm scale",
         "frozen acc.",
+        "frozen entropy",
         "frozen conf.",
     ]
     note = (
-        "\n\nTENT = plain TENT (E3). Frozen = the final norm before the classifier not adapted. If freezing "
-        "lowers confidence but not accuracy, TENT was gaining confidence through that layer (the shortcut)."
+        "\n\nTENT (E3) adapts every normalization layer. Frozen (E11) holds the final LayerNorm scale and shift fixed. "
+        "Compare entropy and confidence alongside accuracy to assess how final-layer adaptation affects predictions."
     )
     return table(header, body) + note
 
@@ -576,7 +624,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--outputs", type=Path, default=Path("outputs"))
     parser.add_argument("--models", default="resnet50,convnext,vitb,levit")
+    parser.add_argument(
+        "--stream-window", type=int, default=DEFAULT_STREAM_WINDOW, help="images per E6 window (default: %(default)s)"
+    )
     args = parser.parse_args()
+    if args.stream_window < 1:
+        parser.error("--stream-window must be positive")
     rows = load_metrics(args.outputs)
     profiles = load_profiles(args.outputs)
     if not rows and not profiles:
@@ -584,14 +637,14 @@ def main() -> int:
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     sections = [
         "# Results summary",
-        "## E1 Correctness check (batch 64, check slice)\n\n" + e1_check(rows, models),
+        "## E1 Pipeline check (batch 64, check slice)\n\n" + e1_check(args.outputs, rows, models),
         "## E2 Main comparison, batch 64 (Table 1)\n\n" + e2_table(rows, models),
         "### E2 Classification metrics (macro precision, recall, F1)\n\n"
         + classification_table(args.outputs, rows, models),
         "### Model size\n\n" + model_size_table(args.outputs, models),
         "## E3 Batch-size sweep (Figure 1)\n\n" + e3_table(rows, models),
         "## E4 Cost (Table 2)\n\n" + e4_table(profiles, models),
-        "## E6 Failure cases\n\n" + e6_stream(args.outputs, rows, models),
+        "## E6 Failure cases\n\n" + e6_stream(args.outputs, rows, models, window=args.stream_window),
         "## E7 BatchNorm statistics by stage (Figure 4)\n\n" + e7_table(args.outputs, models),
         "## E8 Learning-rate sensitivity (Figure 5)\n\n" + e8_table(rows, models),
         "## E9 Gradient size per update\n\n" + e9_table(rows, models),

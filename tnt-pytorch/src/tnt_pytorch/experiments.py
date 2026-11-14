@@ -42,7 +42,15 @@ import yaml
 
 from tnt_pytorch.bn_stats import BatchNormPlan, plan_batchnorm
 from tnt_pytorch.config import Config, config_from_dict, dump_yaml
-from tnt_pytorch.device import configure_determinism, device_info, move_model, resolve_device, seed_everything, sync
+from tnt_pytorch.device import (
+    autocast,
+    configure_determinism,
+    device_info,
+    move_model,
+    resolve_device,
+    seed_everything,
+    sync,
+)
 from tnt_pytorch.device.memory import allocated_memory_mb, peak_memory_mb, reset_peak_memory
 from tnt_pytorch.evaluate import run_schedule, setup_adaptation, split_dataset, split_loader
 from tnt_pytorch.measure import (
@@ -287,13 +295,13 @@ def run_experiment(config: Config, exp: ExperimentConfig, *, name: str | None = 
     return {"out_dir": out_dir, "rows": rows, "info": info}
 
 
-def _timed(step: Any, inputs: Sequence[torch.Tensor]) -> list[float]:
+def _timed(step: Any, inputs: Sequence[torch.Tensor], device: torch.device) -> list[float]:
     seconds = []
     for x in inputs:
-        sync()
+        sync(device)
         started = time.perf_counter()
         step(x)
-        sync()
+        sync(device)
         seconds.append(time.perf_counter() - started)
     return seconds
 
@@ -330,7 +338,7 @@ def profile_experiment(config: Config, exp: ExperimentConfig, *, name: str | Non
     model, spec = build_model(config.model)
     model = move_model(model, device)
     plain = copy.deepcopy(model).eval()
-    timer = PhaseTimer()
+    timer = PhaseTimer(device)
     lr = scaled_lr(config, exp)
     runner, info = build_runner(model, spec, config, exp, lr, on_phase=timer)
     label = variant_label(config, exp)
@@ -350,12 +358,16 @@ def profile_experiment(config: Config, exp: ExperimentConfig, *, name: str | Non
         raise ValueError(f"need more than warmup_batches={warm} batches; the split gave {len(batches)}")
     warm_batches, timed_batches = batches[:warm], batches[warm:]
 
+    def forward(step: torch.nn.Module, inputs: torch.Tensor) -> Any:
+        with autocast(device, config.runtime.amp):
+            return step(inputs)
+
     with torch.inference_mode():
         for x in warm_batches:
-            plain(x)
+            forward(plain, x)
         reset_peak_memory(device)
         plain_base = allocated_memory_mb(device)
-        plain_seconds = _timed(plain, timed_batches)
+        plain_seconds = _timed(lambda x: forward(plain, x), timed_batches, device)
         plain_peak = peak_memory_mb(device)
 
     adapting = config.adapt.method == "tent"
@@ -365,11 +377,11 @@ def profile_experiment(config: Config, exp: ExperimentConfig, *, name: str | Non
     context = torch.enable_grad() if adapting else torch.inference_mode()
     with context:
         for x in warm_batches:
-            extract_logits(runner(x), spec.logits_fn)
+            extract_logits(forward(runner, x), spec.logits_fn)
         timer.reset()
         reset_peak_memory(device)
         adapt_base = allocated_memory_mb(device)
-        adapt_seconds = _timed(runner, timed_batches)
+        adapt_seconds = _timed(lambda x: forward(runner, x), timed_batches, device)
         adapt_peak = peak_memory_mb(device)
         phases = timer.summary()
 

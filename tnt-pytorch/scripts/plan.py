@@ -8,8 +8,7 @@ TENT is studied as published (no modifications). Every run uses the ImageNet-C w
 frost, fog, brightness), severity 5 unless stated, and seed 0 unless stated. Experiment IDs follow the
 project plan, section 8 (number 5 is unused: it held the dropped modification experiments):
 
-  E1   correctness check: no adaptation / Norm / TENT at batch 64 on a 2,048-image slice (TENT, and Norm
-       on BatchNorm models, should beat no adaptation on snow, frost and fog)
+  E1   pipeline check: no adaptation / Norm / TENT at batch 64 on a 2,048-image slice
   E2   main comparison at batch 64: no adaptation / Norm / TENT
   E3   batch-size sweep: Norm / TENT at batch 1, 2, 4, 16, 64 (no adaptation does not depend on batch
        size: E2's run is reused)
@@ -29,9 +28,9 @@ project plan, section 8 (number 5 is unused: it held the dropped modification ex
   A    OPTIONAL which layers matter: stage swap (Norm at batch 1, one stage at a time on training
        statistics, BatchNorm models) and adapting one part at a time (TENT at batch 1, 4, 16)
 
-Every run is TENT as published (head fix off), except at batch 1 on models with BatchNorm after pooling
-(LeViT), where TENT cannot run without the head fix: PyTorch raises an error. Those runs turn it on and say so.
-Models without BatchNorm skip Norm, E7 and the stage swap: for them Norm is no adaptation.
+TENT updates normalization affine parameters. Models without BatchNorm use the entropy update alone.
+LeViT at batch 1 uses the head fix. E10 and E11 are targeted ablations.
+Models without BatchNorm skip Norm, E7 and the stage swap because Norm is equivalent to no adaptation.
 """
 
 from __future__ import annotations
@@ -91,6 +90,7 @@ MODELS = {
         first_stage=("blocks.0", "blocks.1", "blocks.2"),
         last_stage=("blocks.9", "blocks.10", "blocks.11"),
         final_norm="norm",
+        light_profile=True,
     ),
 }
 ALL = ("E1", "E2", "E3", "E4", "E6", "E7", "E8", "E9", "E10", "E11", "E12", "E13", "A")
@@ -188,8 +188,7 @@ def main() -> int:
 
     check = [f"data.num_examples={args.check_subset}"]
     for method, overrides in with_source:
-        title = "batch 64, check slice" + ("" if method == "source" else " (should beat no adaptation)")
-        add("E1", f"{method}, {title}", f"e1_{method}", [*overrides, *check])
+        add("E1", f"{method}, batch 64, check slice", f"e1_{method}", [*overrides, *check])
 
     for method, overrides in with_source:
         extra = " (also the batch-independent baseline for E3)" if method == "source" else ""

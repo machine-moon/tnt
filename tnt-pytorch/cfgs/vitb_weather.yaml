@@ -1,5 +1,5 @@
-# vitb: ViT-B/16: OPTIONAL (plan section 8A, Option A), second LayerNorm model; not an edge model. TENT at batch 64 may not fit in 8 GB: amp is on (bf16 on CUDA), or cap its largest batch at 32.
-# Shared setup for "How TENT behaves on newer architectures" (TENT as published). Override anything with --set.
+# Vanilla ViT-B/16: one TENT entropy update on the LayerNorm scale and shift per batch.
+# BF16 autocast reduces activation memory. Verify batch 64 on the target GPU.
 data:
   root: data
   corruptions: [snow, frost, fog, brightness]
@@ -20,7 +20,7 @@ adapt:
   steps: 1
   episodic: false
   optimizer: sgd
-  lr: 0.001                 # at batch 64 (the value previously used for ViT-B; verify; experiment 8 sweeps it); scaled by batch/64
+  lr: 0.00025               # paper's ImageNet setting at batch 64; E8 includes the previous 0.001 setting
   momentum: 0.9
   weight_decay: 0.0
   epochs: 1
@@ -31,7 +31,7 @@ runtime:
   amp: true
   output_dir: outputs
 experiment:
-  freeze_pooled_bn: false   # TENT as published; the head fix (true) is only used where TENT cannot run (LeViT, batch 1)
+  freeze_pooled_bn: false
   lr_scale_batch: true
   track_norm: norm   # its final LayerNorm, for the confidence-shortcut log
   warmup_batches: 10
