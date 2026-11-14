@@ -495,7 +495,7 @@ ResNet-50 section) and TENT works there, so this shift alone does not explain Le
 
 **Measured**
 - No learning rate makes TENT beat Norm on average at batch 64. Even at 1/25 of the published rate, fog is
-  30.9%, below no adaptation (48.3%).
+  30.9%, below no adaptation (48.3%). (Lower rates were run in the follow-up round below: fog recovers at 1e-6.)
 - There is a trade-off: a larger learning rate helps snow and frost (best at 0.001) and destroys fog (4.0%).
 - Fog is not monotonic in the learning rate (36.5% at 0.000025, 30.9% at 0.00001): with one seed, treat
   differences of a few points on fog as noisy.
@@ -519,9 +519,10 @@ failure appears, but not yet *why*. The first explanation we wrote (fog shrinks 
 divides by it, the gradient is amplified) is **not enough on its own**: ResNet-50 sees an equally large fog
 shift in its first layers (variance shift 1.95 in `bn1`, against 1.76 for LeViT's stem) and its first fog
 gradient is a normal 6.0. What is established: on LeViT the first fog update is a gradient of about 12,800,
-momentum carries it forward, the model never recovers (E6: entropy rises), and lowering the learning rate (E8)
-doesn't help because the spike is four orders of magnitude. What is not: which LeViT layers produce the spike.
-Per-layer gradient norms on the first fog batch would show it.
+momentum carries it forward, the model never recovers (E6: entropy rises). The follow-ups below show that this is a
+**step-size problem** (fog is fine at lr 1e-6 or lower) and that the damage comes from adapting the early and middle
+layers; the largest first-batch gradient is in one first-stage attention layer, but that layer is not the cause.
+(An earlier version of this paragraph said a lower learning rate would not help. E8 had not gone low enough; it was wrong.)
 
 ### E10: head-fix extension (accuracy; "as published" = E3)
 
@@ -552,11 +553,123 @@ fog shift, and freezing them pushes all of it into the earlier layers.
   logging at batch 16 on fog and compare the first gradient.
 - ~~ResNet-50 baseline: does ResNet-50 show the same first-update spike on fog?~~ Answered 2026-11-13: no. Its
   first fog gradient is 6.0 and TENT improves fog from 24.6% to 53.4%. The failure is specific to LeViT.
-- Which LeViT layers produce the 12,800 gradient on the first fog batch (per-layer gradient norms).
+- ~~Which LeViT layers produce the 12,800 gradient on the first fog batch.~~ Answered 2026-11-13: `stages.0.blocks.3.attn.qkv.bn.weight` (64% of the squared norm); see the follow-up above. Freeze test pending.
 - Only one seed: E13 would show whether the few-point differences on fog in E8 are noise.
 - Figures from `analysis/plots.py` and failure-case images from `analysis/qualitative.py` (include images TENT
   fixed, not only ones it broke).
 
+
+### E9 follow-up: where the fog gradient comes from (2026-11-13, Ashwin)
+
+`analysis/layer_gradients.py` runs TENT as in E2 and logs the gradient norm of every adapted parameter before each
+update (first 5 batches, batch 64, fog and snow). Raw output: `docs/results/layer_gradients_2026-11-13.txt`. Check:
+the first fog batch's total is 12,774.7, matching E9's 1.28e4.
+
+**Measured (LeViT-256)**
+- **One parameter carries most of the first fog gradient:** `stages.0.blocks.3.attn.qkv.bn.weight` has norm 10,251,
+  which is 64.4% of the squared total. The first stage (`stages.0`) holds 93.2% of it; the stem holds about 6.6%
+  (conv1 2.7%, conv4 2.0%, conv3 1.7%, conv2 0.2%); stages 1 and 2 hold about 0.1%. All of the top 12 are BatchNorm
+  scales (`.weight`) in the first stage or the stem.
+- **Snow is spread out and small:** the first snow batch has total 2.3, with no layer above 7.3%. The fog value for
+  that same `qkv` scale is over 10,000 against well under 1 for snow.
+- **The spikes repeat:** fog total gradient norm per batch is 12,775, 51, 2,489, 67, 2,862 (entropy 3.13, 2.42, 2.50,
+  2.82, 3.15). Entropy falls once, then rises again while the gradient keeps jumping into the thousands on
+  alternate batches. Snow stays at 2 to 4 with entropy 2.9 to 3.6.
+
+**Measured (ResNet-50, same script)**
+- Fog first batch total 6.0, snow 5.8, later fog batches 6 to 8. The largest single parameter holds 3.1% of the
+  squared total (`layer4.0.bn1.weight`, 1.07); the gradient is spread across `layer3` and `layer4`.
+
+**Interpretation**
+- The failure is not a spike in LeViT's stem or a general scale problem. It is concentrated in one layer's
+  BatchNorm scale inside the first attention block group, and the E7 statistics shift does not predict it (LeViT's
+  `stages.0` variance shift on fog is 0.59, modest next to the stem's 1.76; ResNet-50's `bn1` is 1.95 with no spike).
+- The single-layer hypothesis (that this one `qkv` scale causes the failure) was tested and **is not supported**:
+  freezing it leaves fog at 8.7%. See the follow-up round below for what the damage does depend on.
+
+```
+uv run --no-sync python -m tnt_pytorch.experiments run --config cfgs/levit_weather.yaml --name levit_fog_freeze_qkv3 --set adapt.method=tent --set 'experiment.frozen_prefixes=[stages.0.blocks.3.attn.qkv.bn]' --set 'data.corruptions=[fog]'
+```
+
+### Follow-up round: where and why TENT breaks fog on LeViT (2026-11-13, Ashwin)
+
+Raw numbers: `docs/results/levit_followups_2026-11-13.md` and `docs/results/summary_4models_2026-11-13.md`. All runs
+are TENT at batch 64 on 10,000 fog images unless stated, one seed. Norm on fog is 54.8%, TENT as published 26.7%.
+
+#### Which layers adapt (fog only)
+
+| Adapted layers | Fog accuracy | Entropy |
+|---|---|---|
+| All 73,152 parameters (as published) | 26.7% | |
+| All except `stages.0.blocks.3.attn.qkv.bn` | 8.7% | 4.76 |
+| All except `stages.0` | 19.3% | 4.50 |
+| Only the stem | 15.1% | 5.02 |
+| Only `stages.0` | 42.4% | 3.31 |
+| Only `stages.1` | 24.7% | 5.19 |
+| Only `stages.2` | 54.9% | 2.59 |
+| Only `head`, `head_dist` | 54.9% | 2.59 |
+
+**Measured:** adapting only the stem, stage 0 or stage 1 breaks fog (15.1%, 42.4%, 24.7%); adapting only stage 2 or the
+heads leaves it at Norm's level (54.9%). Removing one part is not reliably better: freezing stage 0 (19.3%) or one
+layer (8.7%) leaves fog failing, and the head fix in E10 makes it worse (1.3%).
+
+**Interpretation:** no single layer or stage is the cause. The damage comes from updating the early and middle layers,
+where a change propagates through most of the network; the late layers are harmless. The first-batch gradient (above)
+shows where the gradient is largest, not where the damage happens. Single runs, one seed: differences of a few points
+are not reliable, but the split between 15 to 42% and 55% is large.
+
+#### Learning rate (E8 extension, all four corruptions)
+
+| lr | snow | frost | fog | brightness | mean |
+|---|---|---|---|---|---|
+| Norm (no updates) | 44.0% | 46.7% | 54.8% | 72.4% | 54.5% |
+| 1e-7 | 44.0% | 46.7% | 54.8% | 72.4% | 54.5% |
+| 1e-6 | 44.1% | 46.7% | 55.2% | 72.3% | 54.6% |
+| 3e-6 | 44.0% | 46.7% | 50.2% | 72.4% | 53.3% |
+| 1e-5 | 44.2% | 46.8% | 30.9% | 72.4% | 48.6% |
+| 2.5e-5 | 43.7% | 46.8% | 36.5% | 72.4% | 49.8% |
+| 1e-4 | 44.2% | 46.8% | 29.7% | 72.4% | 48.3% |
+| 2.5e-4 (published) | 44.8% | 46.9% | 26.7% | 72.4% | 47.7% |
+| 1e-3 | 46.1% | 47.9% | 4.0% | 72.5% | 42.6% |
+
+The three new rows are derived from the printed error (accuracy = 1 - error, about 0.05 rounding); the summary table
+has exact values. Fog alone at 1e-7 and 1e-6: 54.8% and 55.2%.
+
+**Measured:** at 1e-6 or lower fog is fine, at 3e-6 it starts to degrade (50.2%) and at 1e-5 and above it fails. At those
+small rates TENT equals Norm on every corruption to within 0.1 point (fog +0.4 at 1e-6). Gains on snow and frost need
+large rates (lr 1e-3: +2.1 and +1.2 over Norm) and those rates destroy fog. The best mean accuracy over all rates is
+54.6% at 1e-6, against Norm's 54.5%.
+
+**Interpretation:** the fog failure is a step-size instability: the published rate is about 250 times larger than the
+largest stable one on LeViT, whose first fog gradient is about 12,800 (E9). No learning rate we tried makes TENT
+better than Norm on LeViT: it is stable only where it barely changes the model. This corrects the earlier statement
+that the failure is not a learning-rate problem (E8 had not gone below 1e-5). Fog is non-monotonic in the rate (36.5% at
+2.5e-5 against 30.9% at 1e-5), so with one seed read the unstable rates as "fails", not as a ranking.
+
+#### E2 at 50,000 images per corruption (`levitfull`, the paper's stream length)
+
+| Method | snow | frost | fog | brightness | mean | vs no adapt. | vs Norm |
+|---|---|---|---|---|---|---|---|
+| No adaptation | 40.9% | 39.6% | 48.3% | 71.3% | 50.0% | | |
+| Norm | 44.4% | 46.5% | 54.3% | 72.4% | 54.4% | +4.3 | |
+| TENT | 43.4% | 48.5% | 24.4% | 72.7% | 47.2% | -2.8 | -7.2 |
+
+Over the stream (first to last 500-image window): TENT fog 50.6% to 26.0% with entropy 2.81 to 3.40 (it raises the
+entropy it minimizes); TENT snow 42.2% to 42.4% while entropy falls 3.24 to 2.24 (Norm snow reaches 48.2%); TENT frost
+43.6% to 55.2% (Norm 50.6%); TENT brightness 71.8% to 76.8% (Norm 75.8%).
+
+**Measured:** a five times longer stream does not rescue LeViT: fog stays at 24.4% and the mean is 7.2 points below
+Norm (6.8 at 10,000 images). TENT ends ahead of Norm on frost and brightness, behind on snow and fog. ResNet-50's gain
+over Norm doubled with the longer stream (+4.2 to +8.2); LeViT's did not.
+
+**Interpretation:** the 10,000-image numbers do not hide a TENT advantage on LeViT. On snow, TENT gets more confident
+without getting more accurate, which is the risk of an entropy objective.
+
+#### Still open
+- Why LeViT's early-layer fog gradient is so large (about 12,800, against about 6 on ResNet-50). Where and how big are
+  known; the mechanism is not. Candidates (untested): how BatchNorm sits inside LeViT's attention blocks, and fog's
+  low contrast.
+- Whether any learning rate or schedule gives TENT a real gain on LeViT; none of those tried does.
 
 ## ResNet-50 baseline (2026-11-13, Ashwin)
 
@@ -692,15 +805,39 @@ paper before quoting them.** Ours are 100 − accuracy at batch 64 on 10,000 ima
 **Measured:** Norm matches the paper's BN within 1 point on every corruption. Source is 1.4–4.2 points better than
 the paper's. Tent is 1.5–5.6 points worse than the paper's.
 
-**Interpretation (hypothesis):** Norm has no learning, so it reproduces. TENT keeps improving over the stream (E6),
-and the paper's stream is the full 50,000 images per corruption (782 batches), against our 10,000 (157 batches), so
-ours is averaged over a less-adapted model. Cheap test: rerun ResNet-50's E2 TENT with `--set data.num_examples=50000`
-(about 10 minutes). If it moves toward the paper, it is a clean reproduction.
+**Interpretation (hypothesis, tested below):** Norm has no learning, so it reproduces. TENT keeps improving over the
+stream (E6), and the paper's stream is the full 50,000 images per corruption (782 batches), against our 10,000
+(157 batches).
+
+**Rerun on the full stream (50,000 images per corruption, batch 64; `resnet50full`)**
+
+| Error % | snow | frost | fog | brightness |
+|---|---|---|---|---|
+| Source: paper / ours | 84.5 / 83.4 | 77.9 / 76.9 | 79.6 / 76.0 | 42.5 / 40.9 |
+| BN (our Norm): paper / ours | 66.3 / 65.7 | 67.1 / 67.0 | 52.7 / 52.1 | 34.9 / 34.8 |
+| Tent: paper / ours | 53.8 / 52.8 | 59.9 / 58.9 | 43.3 / 42.6 | 32.2 / 32.6 |
+
+In accuracy: no adaptation 16.6 / 23.1 / 24.0 / 59.1 (mean 30.7), Norm 34.3 / 33.0 / 47.9 / 65.2 (45.1), TENT
+47.2 / 41.1 / 57.4 / 67.4 (53.3, +22.6 over no adaptation, +8.2 over Norm). TENT entropy 1.78, collapse 0.3%.
+
+**Measured:** Norm is within 0.6 of the paper on every corruption, TENT within 1.0 (it is 0.4 worse on brightness
+and 0.7 to 1.0 better on the others), Source within 1.1 to 1.6 except fog (3.6 better). At 10,000 images TENT was
+1.5 to 5.6 worse than the paper; at 50,000 the gap is gone. The paper's table headers were garbled when read, so
+the column mapping is inferred, but the agreement in all four columns for all three methods supports it.
+**Interpretation:** the ResNet-50 baseline reproduces the paper, and the earlier gap was stream length: TENT's gain over
+Norm is +4.2 points at 10,000 images and +8.2 at 50,000 (final-window accuracy keeps rising: snow 52.2%, frost
+45.8%, fog 63.4%, brightness 73.0%).
+
+**Consequence for the study:** at 10,000 images the working-case TENT numbers understate what TENT reaches. The LeViT
+fog failure starts in the first batches, so it does not depend on stream length, but LeViT's small TENT gains on
+snow and frost, and the other models' TENT-vs-Norm gaps, could grow with a longer stream. Proposal: report E2 at
+50,000 images for all four models as the headline table, and keep 10,000 images for the sweeps (E3, E8, E10).
 
 ### Open after this round
-- The 50,000-image rerun above, to close the gap with the paper.
-- Verify the paper numbers (Table 9) by eye.
-- Which LeViT layers produce the fog gradient spike; variance direction for ResNet-50 (`variance_sign.py` is LeViT-only).
+- ~~The 50,000-image rerun~~ Done: ResNet-50 TENT now matches the paper within about 1 point (see the comparison).
+- Verify the paper numbers (Table 9) by eye (column mapping was inferred).
+- Decide the stream length for the headline table (see the note under the comparison).
+- Variance direction for ResNet-50 (`variance_sign.py` is LeViT-only), if still wanted.
 - ConvNeXt-Tiny and ViT-B (teammates).
 
 ---

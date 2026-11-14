@@ -1,0 +1,125 @@
+
+=== levit_256.fb_dist_in1k, fog, batch 64, 128 adapted parameters ===
+batch 0: entropy 3.125   total gradient norm 12,774.7
+  largest 12 parameters of the first batch (share = fraction of the squared total):
+    stages.0.blocks.3.attn.qkv.bn.weight              10,250.96   share  64.4%
+    stages.0.blocks.0.mlp.ln2.bn.weight                3,034.10   share   5.6%
+    stages.0.blocks.0.mlp.ln1.bn.weight                2,509.70   share   3.9%
+    stages.0.blocks.0.attn.qkv.bn.weight               2,476.98   share   3.8%
+    stages.0.blocks.2.mlp.ln1.bn.weight                2,141.48   share   2.8%
+    stages.0.blocks.0.attn.proj.ln.bn.weight           1,985.58   share   2.4%
+    stages.0.blocks.1.mlp.ln1.bn.weight                1,871.89   share   2.1%
+    stages.0.blocks.1.attn.qkv.bn.weight               1,818.42   share   2.0%
+    stem.conv4.bn.weight                               1,805.08   share   2.0%
+    stages.0.blocks.2.attn.qkv.bn.weight               1,691.32   share   1.8%
+    stem.conv1.bn.weight                               1,615.46   share   1.6%
+    stem.conv3.bn.weight                               1,370.46   share   1.2%
+  per block (share of the squared total), largest first:
+    stages.0                        93.2%
+    stem.conv1                       2.7%
+    stem.conv4                       2.0%
+    stem.conv3                       1.7%
+    stem.conv2                       0.2%
+    stages.1                         0.1%
+    stages.2                         0.0%
+    head_dist.bn                     0.0%
+batch 1: entropy 2.416   total gradient norm 51.0
+batch 2: entropy 2.499   total gradient norm 2,489.3
+batch 3: entropy 2.818   total gradient norm 67.2
+batch 4: entropy 3.145   total gradient norm 2,861.8
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+
+=== levit_256.fb_dist_in1k, snow, batch 64, 128 adapted parameters ===
+batch 0: entropy 2.900   total gradient norm 2.3
+  largest 12 parameters of the first batch (share = fraction of the squared total):
+    stages.0.blocks.1.mlp.ln1.bn.weight                    0.62   share   7.3%
+    stages.0.blocks.0.mlp.ln1.bn.weight                    0.61   share   7.2%
+    stages.0.blocks.2.mlp.ln1.bn.weight                    0.56   share   5.9%
+    stages.0.blocks.0.attn.proj.ln.bn.weight               0.49   share   4.6%
+    stages.0.blocks.2.mlp.ln1.bn.bias                      0.47   share   4.2%
+    head_dist.bn.weight                                    0.43   share   3.6%
+    stages.0.blocks.3.mlp.ln1.bn.weight                    0.42   share   3.4%
+    stages.0.blocks.0.attn.qkv.bn.weight                   0.41   share   3.2%
+    stages.0.blocks.1.mlp.ln1.bn.bias                      0.41   share   3.2%
+    stages.0.blocks.2.attn.qkv.bn.weight                   0.38   share   2.8%
+    head.bn.weight                                         0.38   share   2.7%
+    stages.0.blocks.3.mlp.ln1.bn.bias                      0.38   share   2.7%
+  per block (share of the squared total), largest first:
+    stages.0                        60.8%
+    stages.1                        14.0%
+    stages.2                        11.1%
+    head_dist.bn                     4.1%
+    head.bn                          3.2%
+    stem.conv4                       2.6%
+    stem.conv1                       2.5%
+    stem.conv3                       1.5%
+batch 1: entropy 3.185   total gradient norm 4.2
+batch 2: entropy 3.168   total gradient norm 2.5
+batch 3: entropy 3.444   total gradient norm 2.1
+batch 4: entropy 3.606   total gradient norm 2.3
+
+wrote outputs/layer_gradients_levit_256.fb_dist_in1k.csv
+
+student @ scs-gpu-srirankan-comp : 20:59:16
+~/tnt/tnt-pytorch # uv run --no-sync python analysis/layer_gradients.py --config cfgs/resnet50_weather.yaml
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+
+=== resnet50.tv_in1k, fog, batch 64, 106 adapted parameters ===
+batch 0: entropy 2.679   total gradient norm 6.0
+  largest 12 parameters of the first batch (share = fraction of the squared total):
+    layer4.0.bn1.weight                                    1.07   share   3.1%
+    bn1.weight                                             1.04   share   3.0%
+    layer4.1.bn2.weight                                    0.96   share   2.6%
+    layer4.1.bn1.weight                                    0.96   share   2.5%
+    layer3.0.bn3.weight                                    0.96   share   2.5%
+    layer4.2.bn1.weight                                    0.94   share   2.5%
+    layer3.2.bn3.weight                                    0.89   share   2.2%
+    layer3.1.bn3.weight                                    0.88   share   2.1%
+    layer3.0.downsample.1.weight                           0.87   share   2.1%
+    layer3.3.bn3.weight                                    0.85   share   2.0%
+    layer1.0.bn3.weight                                    0.83   share   1.9%
+    layer3.5.bn2.weight                                    0.82   share   1.9%
+  per block (share of the squared total), largest first:
+    layer3.0                        10.3%
+    layer1.0                         8.4%
+    layer3.5                         7.9%
+    layer4.1                         7.8%
+    layer4.0                         7.1%
+    layer3.3                         7.0%
+    layer3.1                         6.8%
+    layer3.4                         6.8%
+batch 1: entropy 2.730   total gradient norm 7.2
+batch 2: entropy 2.487   total gradient norm 8.1
+batch 3: entropy 2.860   total gradient norm 6.4
+batch 4: entropy 3.041   total gradient norm 7.9
+
+=== resnet50.tv_in1k, snow, batch 64, 106 adapted parameters ===
+batch 0: entropy 3.013   total gradient norm 5.8
+  largest 12 parameters of the first batch (share = fraction of the squared total):
+    layer4.0.bn1.weight                                    1.13   share   3.8%
+    layer4.1.bn2.weight                                    0.99   share   2.9%
+    layer3.0.bn3.weight                                    0.98   share   2.9%
+    layer4.1.bn1.weight                                    0.97   share   2.8%
+    layer3.1.bn3.weight                                    0.92   share   2.5%
+    layer4.2.bn1.weight                                    0.91   share   2.5%
+    layer3.0.downsample.1.weight                           0.88   share   2.3%
+    bn1.weight                                             0.87   share   2.3%
+    layer3.0.bn1.weight                                    0.87   share   2.2%
+    layer1.0.bn3.weight                                    0.86   share   2.2%
+    layer3.2.bn3.weight                                    0.82   share   2.0%
+    layer3.3.bn3.weight                                    0.81   share   2.0%
+  per block (share of the squared total), largest first:
+    layer3.0                        12.3%
+    layer4.1                         8.7%
+    layer4.0                         8.3%
+    layer3.5                         8.0%
+    layer2.0                         7.7%
+    layer3.1                         7.5%
+    layer3.2                         6.5%
+    layer3.3                         6.4%
+batch 1: entropy 3.716   total gradient norm 7.0
+batch 2: entropy 3.203   total gradient norm 6.7
+batch 3: entropy 3.639   total gradient norm 6.2
+batch 4: entropy 3.446   total gradient norm 6.5
+
+wrote outputs/layer_gradients_resnet50.tv_in1k.csv
