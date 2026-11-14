@@ -134,14 +134,15 @@ uv run --no-sync python scripts/plan.py --model vitb --only E1 \
     --set runtime.device=mps | bash -e
 uv run --no-sync python scripts/plan.py --model vitb --only E2,E3,E4,E8,E9,E11 \
     --set runtime.device=mps | bash -e
-uv run --no-sync python analysis/summarize.py --models vitb
-uv run --no-sync --with matplotlib python analysis/plots.py --models vitb
+uv run --no-sync python analysis/summarize.py --models vitb --stream-window 256
+uv run --no-sync --with matplotlib python analysis/plots.py --models vitb --stream-window 256
 uv run --no-sync python analysis/qualitative.py --corruption fog \
     --source-dir outputs/vitb_e2_source --adapted-dir outputs/vitb_e2_tent
 ```
 
 The main comparison uses batch 64 and the first 10,000 images of the seed-0 shuffle per severity-5 corruption.
 The config uses BF16 autocast and one SGD update per batch with a learning rate of `0.00025` at batch 64.
+The ViT-B report uses 256-image stream windows. Both analysis scripts default to 500 images per window.
 Norm and no adaptation are equivalent on ViT-B/16, which has LayerNorm. E11 freezes the final LayerNorm
 for a paired diagnostic against E3 at the same batch sizes. Use the Mac timing to compare no adaptation and
 TENT on that Mac. CUDA peak and activation memory measurements are unavailable on MPS.

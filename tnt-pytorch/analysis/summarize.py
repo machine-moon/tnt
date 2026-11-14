@@ -1,6 +1,6 @@
 """Build the report tables from ``outputs/`` and write ``outputs/summary.md``.
 
-    python analysis/summarize.py [--outputs outputs] [--models levit]
+    python analysis/summarize.py [--outputs outputs] [--models levit] [--stream-window 500]
 
 Run names follow scripts/plan.py (``<model>_e1_*`` ... ``<model>_e13_*``, ``<model>_a_*``). Accuracies are
 top-1, averaged over the corruptions unless a table lists them. Tables whose runs are missing are skipped
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from common import (
+    DEFAULT_STREAM_WINDOW,
     classification_metrics,
     collapse_per_window,
     has_run,
@@ -297,7 +298,7 @@ def e4_table(profiles: list[dict[str, Any]], models: list[str]) -> str:
     return table(header, body) if body else missing("E4 (profile)")
 
 
-def e6_stream(outputs: Path, rows: list[dict[str, Any]], models: list[str], window: int = 256) -> str:
+def e6_stream(outputs: Path, rows: list[dict[str, Any]], models: list[str], window: int = DEFAULT_STREAM_WINDOW) -> str:
     """Accuracy, entropy and collapse over the stream, and the confidence-shortcut log."""
     parts = []
     stream = []
@@ -623,7 +624,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--outputs", type=Path, default=Path("outputs"))
     parser.add_argument("--models", default="resnet50,convnext,vitb,levit")
+    parser.add_argument(
+        "--stream-window", type=int, default=DEFAULT_STREAM_WINDOW, help="images per E6 window (default: %(default)s)"
+    )
     args = parser.parse_args()
+    if args.stream_window < 1:
+        parser.error("--stream-window must be positive")
     rows = load_metrics(args.outputs)
     profiles = load_profiles(args.outputs)
     if not rows and not profiles:
@@ -638,7 +644,7 @@ def main() -> int:
         "### Model size\n\n" + model_size_table(args.outputs, models),
         "## E3 Batch-size sweep (Figure 1)\n\n" + e3_table(rows, models),
         "## E4 Cost (Table 2)\n\n" + e4_table(profiles, models),
-        "## E6 Failure cases\n\n" + e6_stream(args.outputs, rows, models),
+        "## E6 Failure cases\n\n" + e6_stream(args.outputs, rows, models, window=args.stream_window),
         "## E7 BatchNorm statistics by stage (Figure 4)\n\n" + e7_table(args.outputs, models),
         "## E8 Learning-rate sensitivity (Figure 5)\n\n" + e8_table(rows, models),
         "## E9 Gradient size per update\n\n" + e9_table(rows, models),

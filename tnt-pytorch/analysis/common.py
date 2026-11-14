@@ -7,6 +7,8 @@ import statistics
 from pathlib import Path
 from typing import Any
 
+DEFAULT_STREAM_WINDOW = 500
+
 FLOATS = (
     "lr",
     "error",
