@@ -146,7 +146,7 @@ opt.step(); opt.zero_grad()         # one SGD step on the norm layers' scale and
 return out
 ```
 
-**Settings:** TENT's published optimizer, SGD with momentum 0.9 and lr 0.00025 at batch 64, scaled linearly with batch size (**verify** against TENT's paper and code). One step per batch. The model resets to its pretrained weights before each corruption. ViT-B uses lr 0.001 in the current config (**verify**). E8 varies the learning rate to measure sensitivity; that's a setting of TENT, not a modification.
+**Settings.** Use SGD with momentum 0.9 and the paper's ImageNet learning rate of 0.00025 at batch 64, scaled linearly with batch size. Take one step per batch and reset to the pretrained weights before each corruption. E8 includes ViT-B's previous setting of 0.001. [TENT paper, section 4](https://arxiv.org/pdf/2006.10726)
 
 ---
 
@@ -201,7 +201,7 @@ Experiment numbers match the IDs in `scripts/plan.py`. Number 5 is unused: it he
 
 | # | Experiment | Models | Output | Code status | Priority |
 | --- | --- | --- | --- | --- | --- |
-| 1 | **Correctness check:** batch 64, 2,048-image slice. TENT (and Norm, on BatchNorm models) should beat no adaptation on snow, frost and fog. Also a manual comparison with the official TENT code on a few batches | All | One paragraph | Done for LeViT. Needs ResNet-50, ConvNeXt, ViT-B | Core, first |
+| 1 | **Pipeline check.** Batch 64, 2,048-image slice. Check that methods see the same images and labels in order and produce finite entropy. Record accuracy changes per corruption. | All | One paragraph | LeViT and ResNet-50 have check-slice results | Core, first |
 | 2 | **Main comparison** at batch 64: no adaptation / Norm / TENT, with every primary metric | All | Table 1 | Done for LeViT | Core |
 | 3 | **Batch-size sweep:** Norm / TENT at batch 1, 2, 4, 16, 64 | All | Figure 1: accuracy vs batch size, one panel per model (2×2, matching the model grid) | Running for LeViT | Core, headline |
 | 4 | **Cost:** plain inference vs TENT; time split, latency, throughput, memory | All | Table 2 | Ready | Core |

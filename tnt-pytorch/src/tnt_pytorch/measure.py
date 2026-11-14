@@ -201,7 +201,8 @@ class PhaseTimer:
     Batches that skip the update record no "backward"/"step" (counted as 0 ms in ``summary``).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, device: torch.device = torch.device("cpu")) -> None:
+        self.device = device
         self.enabled = True
         self.reset()
 
@@ -213,7 +214,7 @@ class PhaseTimer:
     def __call__(self, phase: str) -> None:
         if not self.enabled:
             return
-        sync()
+        sync(self.device)
         now = time.perf_counter()
         if phase == "begin":
             self._current = {}

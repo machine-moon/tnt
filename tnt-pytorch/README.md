@@ -122,6 +122,34 @@ python scripts/plan.py --model levit --only E3 | bash
 CUDA_VISIBLE_DEVICES=1 python scripts/plan.py --model levit --only E8,E9,E10 | bash
 ```
 
+### Vanilla ViT-B/16 on Apple Silicon
+
+From `tnt-pytorch/`, install the macOS build and fetch ImageNet-C weather if it is missing.
+The download is 12.8 GB, and the downloader also keeps the extracted files.
+
+```bash
+uv sync --locked --no-default-groups --group dev
+uv run --no-sync tnt-pytorch download --root data
+uv run --no-sync python scripts/plan.py --model vitb --only E1 \
+    --set runtime.device=mps | bash -e
+uv run --no-sync python scripts/plan.py --model vitb --only E2,E3,E4,E8,E9,E11 \
+    --set runtime.device=mps | bash -e
+uv run --no-sync python analysis/summarize.py --models vitb
+uv run --no-sync --with matplotlib python analysis/plots.py --models vitb
+uv run --no-sync python analysis/qualitative.py --corruption fog \
+    --source-dir outputs/vitb_e2_source --adapted-dir outputs/vitb_e2_tent
+```
+
+The main comparison uses batch 64 and the first 10,000 images of the seed-0 shuffle per severity-5 corruption.
+The config uses BF16 autocast and one SGD update per batch with a learning rate of `0.00025` at batch 64.
+Norm and no adaptation are equivalent on ViT-B/16, which has LayerNorm. E11 freezes the final LayerNorm
+for a paired diagnostic against E3 at the same batch sizes. Use the Mac timing to compare no adaptation and
+TENT on that Mac. CUDA peak and activation memory measurements are unavailable on MPS.
+
+If the severity-5 images are already extracted to a different root, pass `--set data.root=/path/to/data`
+to the plan and `--data-root /path/to/data` to the failure-case script. Compare run manifests when claiming
+that two runs used the same images in the same order.
+
 A single run, profile or BatchNorm analysis:
 
 ```bash

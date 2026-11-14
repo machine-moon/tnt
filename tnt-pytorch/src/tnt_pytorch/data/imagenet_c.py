@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -187,21 +188,31 @@ def build_transform(
     else:
         raise ValueError(f"unknown normalize {normalize!r}; expected 'imagenet', 'none', or None")
 
-    def transform(image: Any) -> Tensor:
-        # torchvision's functional ops accept PIL images but are annotated for tensors only
-        pil: Any = image if isinstance(image, Image.Image) else Image.fromarray(np.asarray(image, dtype=np.uint8))
-        native = crop_size is not None and pil.size == (crop_size, crop_size)
-        if not (keep_native_size and native):
-            if resize_size is not None:
-                pil = tvf.resize(pil, [resize_size], interpolation=InterpolationMode.BICUBIC)
-            if crop_size is not None:
-                pil = tvf.center_crop(pil, [crop_size])
-        tensor = tvf.to_tensor(cast(Any, pil))
-        if stats is not None:
-            tensor = tvf.normalize(tensor, list(stats[0]), list(stats[1]))
-        return tensor
+    return partial(
+        _transform_image, stats=stats, resize_size=resize_size, crop_size=crop_size, keep_native_size=keep_native_size
+    )
 
-    return transform
+
+def _transform_image(
+    image: Any,
+    *,
+    stats: tuple[tuple[float, ...], tuple[float, ...]] | None,
+    resize_size: int | None,
+    crop_size: int | None,
+    keep_native_size: bool,
+) -> Tensor:
+    # torchvision's functional ops accept PIL images but are annotated for tensors only.
+    pil: Any = image if isinstance(image, Image.Image) else Image.fromarray(np.asarray(image, dtype=np.uint8))
+    native = crop_size is not None and pil.size == (crop_size, crop_size)
+    if not (keep_native_size and native):
+        if resize_size is not None:
+            pil = tvf.resize(pil, [resize_size], interpolation=InterpolationMode.BICUBIC)
+        if crop_size is not None:
+            pil = tvf.center_crop(pil, [crop_size])
+    tensor = tvf.to_tensor(cast(Any, pil))
+    if stats is not None:
+        tensor = tvf.normalize(tensor, list(stats[0]), list(stats[1]))
+    return tensor
 
 
 def build_dataset(

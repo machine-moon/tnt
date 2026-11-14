@@ -84,10 +84,10 @@ def contact_sheet(
             thumb = Image.fromarray(array).resize((THUMB, THUMB))
             left = column * THUMB
             sheet.paste(thumb, (left, top + header))
-            label, before = source[index]
+            true_label, before = source[index]
             after = adapted[index][1]
             lines = (
-                f"true:   {shorten(names[label])}",
+                f"true:   {shorten(names[true_label])}",
                 f"source: {shorten(names[before])}",
                 f"{label}: {shorten(names[after])}",
             )

@@ -77,6 +77,8 @@ def device_info(device: torch.device | None = None) -> dict[str, Any]:
     }
     if selected.type == "cuda":
         info["name"] = torch.cuda.get_device_name(selected)
+    elif selected.type == "mps":
+        info["name"] = torch.backends.mps.get_name()
     return info
 
 
@@ -109,12 +111,14 @@ def seed_everything(seed: int, device: torch.device | None = None) -> None:
             tpu.manual_seed_all(seed)
 
 
-def sync() -> None:
-    try:
+def sync(device: torch.device) -> None:
+    """Wait for queued work on the device used for the timed operation."""
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    elif device.type == "mps":
+        torch.mps.synchronize()
+    elif device.type == "tpu":
         torch.accelerator.synchronize()
-    except (AttributeError, RuntimeError):
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
 
 
 def pin_memory(device: torch.device) -> bool:

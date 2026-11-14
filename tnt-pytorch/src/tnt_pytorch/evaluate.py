@@ -169,13 +169,13 @@ def evaluate(
             inputs = inputs.to(device)
             targets = targets.to(device)
             if observer is not None:
-                sync()
+                sync(device)
                 started = time.perf_counter()
             with autocast(device, amp):
                 outputs = model(inputs)
                 logits = extract_logits(outputs, logits_fn)
             if observer is not None:
-                sync()
+                sync(device)
                 seconds = time.perf_counter() - started
             with autocast(device, amp):
                 loss = torch.nn.functional.cross_entropy(logits, targets, reduction="sum")
