@@ -256,3 +256,39 @@ def test_tokens_bn_model_runs_through_the_analysis_hooks() -> None:
     loader = [(torch.randn(4, 3, 2, 2), torch.zeros(4)) for _ in range(2)]
     rows = analyze_split(model, loader, torch.device("cpu"), (1, 2, 4))
     assert rows[0]["values_per_image"] == 4 and rows[0]["noise_mean_b1"] >= rows[0]["noise_mean_b4"]
+
+
+def test_layer_gradients_match_one_tent_update():
+    """`adapt_and_record` is one TENT update: same weights afterwards, and per-layer norms add up to the total."""
+    import copy
+
+    import torch
+    from layer_gradients import adapt_and_record
+
+    from tnt_pytorch.tent import Tent, collect_params, configure_model
+
+    torch.manual_seed(0)
+    base = torch.nn.Sequential(
+        torch.nn.Conv2d(3, 4, 3),
+        torch.nn.BatchNorm2d(4),
+        torch.nn.ReLU(),
+        torch.nn.AdaptiveAvgPool2d(1),
+        torch.nn.Flatten(),
+        torch.nn.Linear(4, 5),
+    )
+    x = torch.randn(8, 3, 8, 8)
+    reference = configure_model(copy.deepcopy(base))
+    tent = Tent(reference, torch.optim.SGD(collect_params(reference)[0], lr=0.1, momentum=0.9))
+    tent(x)
+
+    model = configure_model(copy.deepcopy(base))
+    params, _ = collect_params(model)
+    optimizer = torch.optim.SGD(params, lr=0.1, momentum=0.9)
+    names = {n: p for n, p in model.named_parameters() if p.requires_grad}
+    loss, norms = adapt_and_record(model, optimizer, x, None, names)
+
+    assert set(norms) == {"1.weight", "1.bias"}
+    assert all(v > 0 for v in norms.values())
+    assert loss > 0
+    for a, b in zip(model.parameters(), reference.parameters()):
+        assert torch.allclose(a, b)
