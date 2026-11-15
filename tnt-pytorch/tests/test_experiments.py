@@ -61,8 +61,13 @@ def test_all_methods_write_cost_predictions_and_metrics(tmp_path: Path) -> None:
         assert 0.0 < float(rows[0]["collapse_rate"]) <= 1.0
         assert 0.0 < float(rows[0]["mean_confidence"]) <= 1.0
         predictions = np.load(out / "predictions" / "fog_s5.npz")
-        assert set(predictions.files) == {"indices", "labels", "preds", "entropy", "confidence"}
+        assert set(predictions.files) == {"indices", "labels", "preds", "entropy", "confidence", "loss"}
         assert len(predictions["preds"]) == 8
+        loss, confidence = predictions["loss"], predictions["confidence"]
+        assert (loss >= 0).all()
+        # where the prediction is right, the loss is -ln(confidence): both read the true class's probability
+        right = predictions["preds"] == predictions["labels"]
+        assert np.allclose(loss[right], -np.log(confidence[right]), atol=1e-4)
         # dataset indices are what let predictions line up across models and methods
         assert sorted(predictions["indices"].tolist()) == list(range(8))
         assert (out / "results.json").is_file() and (out / "config.yaml").is_file()

@@ -94,6 +94,7 @@ class StreamRecorder:
             "preds": [],
             "entropy": [],
             "confidence": [],
+            "loss": [],
         }
         self.probes: list[float] = []
         self.class_counts: dict[int, int] = {}
@@ -128,6 +129,10 @@ class StreamRecorder:
                 self._kept["preds"].append(preds.cpu().numpy())
                 self._kept["entropy"].append(softmax_entropy(logits, dim=1).cpu().numpy())
                 self._kept["confidence"].append(logits.softmax(dim=1).max(dim=1).values.cpu().numpy())
+                # cross-entropy against the true label (uses labels: for analysis only, never for adaptation)
+                self._kept["loss"].append(
+                    torch.nn.functional.cross_entropy(logits, targets, reduction="none").cpu().numpy()
+                )
         self._offset += count
 
     def end(self) -> None:
