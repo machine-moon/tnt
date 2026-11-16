@@ -1,43 +1,25 @@
-# Draft: Section 5, Analysis and Discussion (2026-11-13)
+# Draft: Section 5, Analysis and Discussion (updated 2026-11-15)
 
-Draft for the report; figure and table numbers and the "[to be added]" are placeholders. Numbers: LeViT-256 and ResNet-50, ImageNet-C
-weather corruptions (snow, frost, fog, brightness), severity 5, batch 64, 10,000 images per corruption unless stated, seed 0.
-Check the TENT paper's numbers and all citations against the PDFs before submitting.
+Draft for the report. It replaces the 2026-11-13 draft and follows the group decisions in `docs/findings.md` ("Decisions and report plan"): seed 0 only, online TENT, and no layer-level (F1–F3) results in the text. Figure and table numbers and "[to be added]" are placeholders. Numbers: ResNet-50 and LeViT-256, ImageNet-C weather corruptions (snow, frost, fog, brightness), severity 5, batch 64, 10,000 images per corruption, seed 0, unless stated. "Mean accuracy" is the average over the four corruptions. Check the TENT paper's numbers and all citations against the PDFs before submitting.
+
+**Still to check before submitting:** "TENT stays below Norm on all three seeds" against the per-seed run folders; ResNet-50's batch-1 collapse share (about two thirds) against E3; the TENT paper's Figure 2 wording.
 
 **5. Analysis and Discussion**
 
-*TENT's benefit depends on the architecture.* On ResNet-50, TENT behaves as Wang et al. [1] describe. Test-time batch statistics alone
-(Norm) raise mean accuracy over the four weather corruptions from 31.1% to 45.2%, and TENT's entropy-minimizing updates add a further
-4.2 points (Table 1). On the paper's full stream of 50,000 images per corruption the gain over Norm grows to 8.2 points, and our
-per-corruption results fall within about one point of the published ones, which also validates our pipeline. On LeViT-256, by contrast,
-almost all of the benefit comes from Norm (50.1% to 54.5%), and TENT's updates do not add to it. TENT scores 47.7%, below both Norm and
-no adaptation, and a five-times longer stream does not change this (47.2%). The failure is concentrated in fog, where TENT reaches
-26.7% against 54.8% for Norm (Figure 2).
+*TENT helps ResNet-50 but hurts LeViT-256, and the harm comes from fog.* ResNet-50's mean accuracy rises from 31.1% with no adaptation to 45.2% when we only use the test batch's BatchNorm statistics (Norm), and to 49.4% with TENT (Table 1). LeViT-256 also gains from Norm (50.1% to 54.5%), but TENT then drops its mean to 47.7%, below both Norm and no adaptation. This drop comes almost entirely from fog. On snow, frost and brightness, TENT matches Norm or is slightly better (+0.8, +0.2 and 0.0 points). On fog, however, TENT reaches only 26.7%, against 54.8% for Norm. Within the fog stream, TENT starts at about Norm's accuracy and falls to 22.6% by the end, while its prediction entropy rises from 2.81 to 4.12 (Figure 3). TENT therefore increases the very quantity it is meant to reduce.
 
-*The failure comes from TENT's updates and is a step-size instability.* Norm uses the same BatchNorm layers and the same batch
-statistics as TENT and does well on fog, so the damage must come from TENT's updates to the normalization scale and shift. The first
-update on LeViT's fog stream has a gradient of about 12,800, against about 6 on ResNet-50 and about 2 on LeViT's own snow stream. At the
-published learning rate (2.5e-4) this first step throws the model off, and it never recovers: prediction entropy rises over the stream
-while TENT is trying to lower it. Lowering the learning rate confirms the diagnosis. Fog accuracy is intact at 1e-6 or below (55.2%),
-starts to degrade at 3e-6 and fails from 1e-5 upward, so the published rate is roughly 250 times larger than the largest stable value on
-LeViT (Figure 3).
+*Fog is not a bad starting point.* TENT cannot see the labels, so it lowers the model's uncertainty (entropy) and assumes that this also lowers its errors (loss). We checked this assumption before any adaptation. For each of the 20 test sets (four corruptions at five severities), we measured the model's average uncertainty and its average error. On both models, the sets with higher uncertainty are also the sets with more errors: ranking the sets by one gives almost exactly the same order as ranking them by the other (Spearman rank correlation, where 1 means the same order: 1.00 for ResNet-50 and 0.99 for LeViT, Figure 2). This matches the motivation of the TENT paper [1]. LeViT's fog sets follow the same pattern as the other corruptions, and without adaptation fog is not even LeViT's hardest corruption (48.3%, against 40.5% on snow and 40.2% on frost). Entropy is therefore a sound signal for LeViT on fog at the start, and the failure arises during the updates.
 
-*The damage originates in the early and middle layers.* Adapting only the stem, the first stage or the second stage breaks fog (15.1%,
-42.4% and 24.7%), while adapting only the last stage or the classification heads leaves it at Norm's level (54.9%). No single layer is
-responsible: freezing the layer with the largest first-batch gradient, or the whole first stage, does not prevent the failure. A change
-to an early layer propagates through most of the network, which is consistent with these layers being the sensitive ones.
+*The fog failure is a step-size problem.* It is not caused by a bug, the stream length or the batch size. It already appears within the first 2,048 images, and a longer stream (50,000 images) does not fix it, with fog still at 24.4%. In addition, averaged over all four corruptions, Norm and TENT perform almost the same below batch size 64. We tested learning rates from 1e-7 to 1e-3 (Figure 4). At 1e-6 or lower, TENT matches Norm on fog (54.8% to 55.2%, against Norm's 54.8%), because the updates are too small to change anything. At 3e-6 fog accuracy starts to drop (50.2%), and from 1e-5 upward it collapses (30.9% and lower). The published rate of 2.5e-4 is about 250 times larger than 1e-6, the largest rate we tested that still matched Norm. On the mean, no rate we tested beats Norm. The first update on fog also has a gradient of about 12,800 on LeViT, compared with 1 to 2 on snow, frost and brightness and about 6 on ResNet-50's fog, which is consistent with such large steps. Fog also produces the largest shift in LeViT's early-layer BatchNorm statistics. However, ResNet-50 shows a similar shift and TENT works there, so the shift alone does not explain the failure. We have not determined why LeViT produces such a large gradient on fog.
 
-*Stability comes at the cost of the benefit.* At the stable learning rates TENT matches Norm to within 0.1 points on every corruption
-(54.6% against 54.5% at 1e-6). The larger rates that help snow and frost (+2.1 and +1.2 points over Norm at 1e-3) destroy fog. No
-learning rate we tried gives TENT a net gain over Norm on LeViT, and since TENT costs about 2.8 times the inference time, Norm alone is
-the better choice for this model.
+*Why TENT works on ResNet-50.* On ResNet-50, Norm provides most of the improvement over no adaptation, and TENT's entropy update adds a smaller but consistent gain on top (+4.2 points, and +8.2 over the paper's 50,000-image stream, within about one point of the published per-corruption results). Unlike on LeViT, ResNet-50's updates stay well behaved: its first gradient on fog is about 6, compared with about 12,800 on LeViT, even though fog shifts its early-layer statistics just as strongly. We did not study why the entropy update adds accuracy on ResNet-50.
 
-*What we did not explain.* We do not know why LeViT's early layers produce such a large fog gradient. Fog shifts early-layer statistics
-strongly on ResNet-50 as well, without a spike, so the shift alone is not the cause. One possible factor is that LeViT's BatchNorm layers
-sit inside its attention blocks, so changing them may alter the attention pattern abruptly, but we did not test this.
+*LeViT's other corruptions are neither a success nor a failure.* On snow, frost and brightness TENT stays within a point of Norm. Their gradients are of normal size, so the updates are stable, but they add almost nothing beyond what Norm already provides. We therefore do not count them as gains.
 
-*Limitations.* Results use a single seed, severity 5 and four weather corruptions, and most runs use 10,000 images per corruption. We
-cover two BatchNorm models, so we cannot say whether the pattern holds for LayerNorm architectures; ConvNeXt-Tiny and ViT-B results
-[to be added] bear on that. Because TENT cannot observe its own accuracy, a deployment on LeViT would show no warning of the failure.
+*Both methods fail at very small batches.* At batch size 1, LeViT predicts the same class for every image under both Norm and TENT, and ResNet-50 collapses on about two thirds of its images (Figure 1). This failure comes from the batch statistics, not from TENT's update. A single image cannot give a meaningful estimate of the statistics, and below batch size 64 Norm and TENT are within 0.4 points of each other on the mean. On LeViT, batch size 16 is the smallest that improves on no adaptation, and only slightly (51.1% against 50.1%).
+
+*Cost.* Norm adds about 7% to the time per batch. TENT, in contrast, takes 2.8 times as long as plain inference on LeViT (about 2.5 times on ResNet-50) and uses roughly eight to nine times the activation memory (Table 2). On LeViT, where no learning rate gives TENT a net gain, Norm alone is the better choice.
+
+*Limitations and open question.* The main open question is why LeViT produces a gradient of about 12,800 on fog, roughly 2,000 times larger than ResNet-50's under the same learning rate. One possibility we did not test is that LeViT's BatchNorm layers inside its attention blocks, which ResNet-50 does not have, amplify the gradient. Our results use one seed. Across three seeds, ResNet-50's gain is stable (standard deviation under 0.2 points), and TENT stays below Norm on LeViT's mean, but the size of that drop varies a lot (standard deviation 6.9 points). We report severity 5 [severities 1–4: E12, to be added] and four weather corruptions. We cover two BatchNorm models; ViT-B and ConvNeXt-Tiny results [to be added] bear on whether the pattern holds for LayerNorm architectures. Finally, TENT cannot observe its own accuracy, but on LeViT's fog stream its entropy rises, so the failure is visible without labels.
 
 [1] D. Wang, E. Shelhamer, S. Liu, B. Olshausen, T. Darrell. Tent: Fully Test-Time Adaptation by Entropy Minimization. ICLR 2021.
