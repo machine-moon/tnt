@@ -90,3 +90,9 @@ At `0.00025`, snow, frost and fog had similar mean gradient norms. Brightness ha
 Freezing the final LayerNorm scale and shift raised mean entropy slightly and changed mean accuracy by at most 0.20 percentage points. The clearest difference was snow at batch 16, where freezing raised accuracy from 45.54% to 46.41% and reduced the most common class's share from 9.4% to 7.1%. These comparisons used the default learning rate with batch-size scaling. They leave open the role of the final layer in the failures at `0.001`.
 
 The 22 planned core runs completed on November 14 at 3:39 a.m. Toronto time. The [full tables](../../tnt-pytorch/outputs/summary.md), [figures](../../tnt-pytorch/outputs/figures) and [run log](../../tnt-pytorch/outputs/vitb_mps.log) are available in the local checkout. Git excludes the dataset and generated outputs.
+
+## Baseline entropy and cross-entropy across severities
+
+A follow-up run evaluated ViT-B/16 without TENT on snow, frost, fog, and brightness at severities 1–5. It used the same checkpoint, dataset mirror revision, seed 0, and 10,000 images per split. The severity-5 rerun matched the original baseline's image manifests and accuracy.
+
+For these 20 splits, mean prediction entropy and mean label-based cross-entropy ranked the splits in the same order (Spearman ρ = 1.00). Each point in the plot represents one corruption at one severity. [Scatter plot](vitb_entropy_loss/raw_entropy_loss_sets.png) · [Split metrics CSV](vitb_entropy_loss/metrics.csv)
