@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
 
@@ -12,11 +13,20 @@ from torch.nn.modules.batchnorm import _BatchNorm
 class Norm(nn.Module):
     """Adapt BatchNorm statistics on target batches without gradient updates."""
 
-    def __init__(self, model: nn.Module, eps: float = 1e-5, momentum: float = 0.1) -> None:
+    def __init__(
+        self,
+        model: nn.Module,
+        eps: float = 1e-5,
+        momentum: float = 0.1,
+        *,
+        prepare: Callable[[nn.Module], Any] | None = None,
+    ) -> None:
         super().__init__()
         if not isinstance(model, nn.Module):
             raise TypeError("model must be a torch.nn.Module")
         self.model = configure_model(model, eps=eps, momentum=momentum)
+        if prepare is not None:
+            prepare(self.model)  # e.g. a BatchNorm statistics plan; runs before the reset snapshot
         self.model_state = deepcopy(self.model.state_dict())
 
     def forward(self, x: Tensor) -> Tensor:

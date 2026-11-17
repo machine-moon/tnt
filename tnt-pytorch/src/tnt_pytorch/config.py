@@ -27,6 +27,10 @@ class DataConfig:
     corruptions: tuple[str, ...] = IMAGENET_C_WEATHER
     severities: tuple[int, ...] = (5, 4, 3, 2, 1)
     num_examples: int | None = None
+    # Skip the first N images of the (seeded) order before taking num_examples. The plan's test subset
+    # is skip 0 / 10,000 images; a held-out subset (e.g. skip 10,000 / 2,000) never overlaps it because
+    # both use the same permutation (same runtime.seed).
+    skip_examples: int = 0
     order: Order = "sequential"
     batch_size: int = 64
     num_workers: int = 0
@@ -43,6 +47,8 @@ class DataConfig:
             raise ValueError("severities must be in [1, 5]")
         if self.num_examples is not None and self.num_examples < 1:
             raise ValueError("num_examples must be positive or None")
+        if self.skip_examples < 0:
+            raise ValueError("skip_examples must be non-negative")
         if self.batch_size < 1:
             raise ValueError("batch_size must be positive")
         if self.num_workers < 0:
@@ -121,10 +127,15 @@ class Config:
         return jsonable(dataclasses.asdict(self))
 
 
+def config_from_dict(data: Any) -> Config:
+    """Build a typed configuration from a plain mapping (for example parsed YAML)."""
+    return _from_dict(Config, data)
+
+
 def load_yaml(path: str | Path) -> Config:
     """Load a plain YAML configuration into typed dataclasses."""
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    return _from_dict(Config, data)
+    return config_from_dict(data)
 
 
 def dump_yaml(config: Config) -> str:
@@ -186,6 +197,7 @@ __all__ = [
     "AdaptConfig",
     "AdaptationMethod",
     "Config",
+    "config_from_dict",
     "DataConfig",
     "IMAGENET_C_WEATHER",
     "OptimizerName",

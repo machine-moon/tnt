@@ -20,6 +20,8 @@ dist/
 *.pt
 *.safetensors
 **/data/*
+!**/src/*/data/
+!**/src/*/data/**
 !**/data/README.md
 !**/data/.gitkeep
 **/outputs/

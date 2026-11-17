@@ -1,0 +1,37 @@
+# resnet50: ResNet-50, the baseline: the BatchNorm CNN TENT was designed on (no BatchNorm after pooling, so the head fix never applies, even at batch 1).
+# Shared setup for "How TENT behaves on newer architectures" (TENT as published). Override anything with --set.
+data:
+  root: data
+  corruptions: [snow, frost, fog, brightness]
+  severities: [5]
+  num_examples: 10000       # test subset: the first 10,000 images of the seeded order (divisible by 1, 2, 4, 16)
+  skip_examples: 0          # images to skip before the subset (0 = the test subset)
+  order: shuffle            # seeded permutation (runtime.seed); 'sequential' is class-sorted on ImageNet-C
+  batch_size: 64
+  num_workers: 4
+  drop_last: false          # keep every image at every batch size (the last batch of 64 has 16 images)
+model:
+  source: timm
+  name: resnet50.tv_in1k   # original torchvision ImageNet-1k weights (V1, 76.1% top-1), pinned so every teammate loads identical weights; not tv2_in1k
+  pretrained: true
+  num_classes: 1000
+adapt:
+  method: tent              # source | norm | tent
+  steps: 1
+  episodic: false
+  optimizer: sgd
+  lr: 0.00025               # at batch 64; experiment.lr_scale_batch scales it by batch/64
+  momentum: 0.9
+  weight_decay: 0.0
+  epochs: 1
+runtime:
+  device: auto
+  seed: 0                   # keep 0 everywhere (other seeds only for experiment 13): fixes the image order
+  deterministic: true
+  amp: false
+  output_dir: outputs
+experiment:
+  freeze_pooled_bn: false   # TENT as published; the head fix (true) is only used where TENT cannot run (LeViT, batch 1)
+  lr_scale_batch: true
+  track_norm: null
+  warmup_batches: 10
