@@ -17,65 +17,48 @@ TENT's ImageNet-C results come from **ResNet-50** only, a CNN in which every Bat
 
 > **How does TENT behave on architectures it was not evaluated on, and what causes the differences from its behaviour on ResNet-50?**
 
-The models form a 2×2 grid, so each pair of models isolates one factor:
-
 | | BatchNorm | LayerNorm |
 |---|---|---|
-| **CNN** | ResNet-50 (baseline, the model from TENT's paper) | ConvNeXt-Tiny |
-| **Transformer** | LeViT-256 (BatchNorm on tokens and after pooling) | ViT-B/16 (only the scale-and-shift update applies) |
+| **CNN** | ResNet-50 (baseline, the model from TENT's paper) | ConvNeXt-Tiny (not yet run) |
+| **Transformer** | LeViT-256 (BatchNorm on tokens, including inside attention) | ViT-B/16 (no batch statistics, so only the scale-and-shift update applies) |
 
 **Data:** ImageNet-C weather corruptions (snow, frost, fog and brightness) at severity 5. We use pretrained timm checkpoints and train nothing. Every model and method sees the same seeded image order.
 
 **Methods compared:** no adaptation, Norm (TENT's statistics without the gradient step, used as an ablation) and TENT.
 
-### What's new in these architectures
-
-Each experiment targets one or more of these mechanisms, none of which appear in ResNet-50:
-
-| ID | Mechanism | Model | Why it might change TENT |
-|---|---|---|---|
-| M1 | BatchNorm on token sequences, including the q/k/v projections | LeViT | Statistics are pooled over batch × tokens, and rescaling q and k changes the attention logits |
-| M2 | BatchNorm after global pooling (one value per image) | LeViT heads | Crashes at batch 1, and gives ±1 features at batch 2 |
-| M3 | LayerNorm instead of BatchNorm | ConvNeXt, ViT-B | There are no batch statistics, so only the entropy update remains |
-| M4 | A final norm right before the classifier | ConvNeXt, ViT-B | TENT can lower entropy by inflating that layer's scale, a "confidence shortcut" that doesn't improve the features |
-| M5 | Two averaged classifier heads | LeViT | TENT's loss is computed on the averaged logits |
-| M6 | Small batches | All | Batch statistics get noisy, and later work reports TENT failing at batch 1 |
-
 ### Experiments
 
-Unless stated otherwise, every experiment uses severity 5, seed 0 and the first 10,000 images of the seeded order per corruption.
+Unless stated otherwise, every experiment uses severity 5, seed 0, batch 64 and the first 10,000 images of the seeded order per corruption.
 
 | ID | Experiment | What varies |
 |---|---|---|
-| E1 | Correctness check | All three methods at batch 64 on a 2,048-image slice. Adaptation should beat no adaptation on snow, frost and fog |
-| E2 | Main comparison | No adaptation, Norm and TENT at batch 64. Also rerun on the full 50,000-image stream to compare with the paper |
+| E1 | Correctness check | All three methods on a 2,048-image slice. Adaptation should beat no adaptation on snow, frost and fog |
+| E2 | Main comparison | No adaptation, Norm and TENT. Also rerun on the full 50,000-image stream (ResNet-50 and LeViT) to compare with the paper |
 | E3 | Batch-size sweep | Norm and TENT at batch 1, 2, 4, 16 and 64, with the learning rate scaled linearly |
-| E4 | Cost profile | Each method at batch 1 and 64: latency, throughput and memory |
-| E6 | Failure cases | No new runs. Accuracy, entropy and collapse over the stream, plus example images that TENT got wrong |
-| E7 | BatchNorm statistics | How far each corruption shifts the statistics of each layer, and how noisy they are at batch 1, 4, 16 and 64 |
+| E4 | Cost profile | Each method at batch 1 and 64: time per batch, throughput and activation memory |
+| E6 | Behaviour over the stream | No new runs. Accuracy and entropy in windows of 500 images, plus example images that TENT fixes or breaks |
+| E7 | BatchNorm statistics | How far each corruption shifts the statistics of each layer (BatchNorm models only) |
 | E8 | Learning-rate sensitivity | TENT at lr 1e-5 to 1e-3 (extended down to 1e-7 for LeViT) |
 | E9 | Update size | Gradient norm and parameter change for every TENT step |
-| E10 | Head-fix ablation (LeViT) | Keeps the BatchNorm layers after pooling on their training statistics, at batch 2 to 64 |
-| E11 | Confidence-shortcut test | TENT with the final norm frozen, compared with plain TENT (M4) |
-| A | Which layers matter | Adapts only one stage, or all but one stage (used to find the cause of LeViT's fog failure) |
-| E12, E13 | Optional | Severity sweep (1 to 4) and seed repeats (seeds 1 and 2) |
+| E13 | Seed check | E2 with seeds 1 and 2, to estimate how much results vary between runs |
+| Raw | Entropy vs loss without TENT | No adaptation at severities 1 to 5: does entropy track the true loss before any adaptation (as in Figure 2 of the TENT paper)? |
 
-E5 is unused because it held the TENT modifications, which we dropped.
+E12 (a severity sweep for Norm and TENT) is optional and has not been run. E10, E11 and A are still available in `scripts/plan.py`, and their records stay in [`docs/findings.md`](docs/findings.md), but they are not part of the reported results. E5 is unused because it held the TENT modifications, which we dropped.
 
-LeViT needs a **head fix** at batch 1 only, because otherwise PyTorch raises an error there. It is off everywhere else, so every other run is TENT exactly as published.
+LeViT needs a **head fix** at batch 1 only: its two BatchNorm layers after global pooling see one value per image, and PyTorch raises an error there. The fix keeps those two layers on their training statistics. It is off everywhere else, so every other run is TENT exactly as published.
 
 ### Metrics
 
 | Group | Metrics |
 |---|---|
 | Accuracy | Top-1 accuracy (error is 100 minus accuracy, so we can compare with the paper), gain over no adaptation, gain over Norm |
-| Per class | Macro precision, recall and F1. Precision falls when predictions pile onto a few classes |
-| Behaviour of TENT | Mean prediction entropy (TENT's loss, with a maximum of ln 1000 ≈ 6.91), mean confidence, and **collapse rate**: the share of predictions that go to the single most common class (healthy is about 1% or less) |
-| Over the stream | Accuracy, entropy and collapse in windows of 500 images (256 for ViT-B). These show when a failure starts, and whether TENT improves or degrades |
-| Cost | Plain inference time and time with TENT, split into forward, backward and optimizer step, plus the p95 latency, throughput (images/s) and peak and activation memory |
-| Model size | Total parameters, number and share of parameters TENT adapts, and number and type of normalization layers |
-| Diagnostics | BatchNorm statistic shift and noise for each layer (E7), gradient and update norms for each step (E9), and the final-norm scale over the stream (M4) |
-| Qualitative | Contact sheets of images that adaptation fixes, breaks or leaves wrong, from `analysis/qualitative.py` |
+| Behaviour of TENT | Mean prediction entropy (TENT's loss, with a maximum of ln 1000 ≈ 6.91) and **collapse rate**: the share of predictions that go to the single most common class (healthy is about 1% or less) |
+| Over the stream | Accuracy (chunked) and entropy in windows of 500 images. These show when a failure starts, and whether TENT improves or degrades |
+| Raw entropy vs loss | Mean entropy against mean cross-entropy loss for each corruption and severity, with Spearman's rank correlation, before any adaptation |
+| Sensitivity | Accuracy against batch size (E3) and against learning rate (E8), and the gradient norm of each update (E9) |
+| Cost | Time per batch with and without TENT, split into forward, backward and optimizer step, plus throughput and activation memory |
+| Model size | Total parameters, and the number and share of parameters TENT adapts |
+| Qualitative | Example images that adaptation fixes or breaks, from `analysis/qualitative.py` |
 
 ### Headline results (mean accuracy, batch 64, 10,000 images per corruption)
 
@@ -84,30 +67,31 @@ LeViT needs a **head fix** at batch 1 only, because otherwise PyTorch raises an 
 | ResNet-50 | 31.1% | 45.2% | 49.4% | +4.2 |
 | LeViT-256 | 50.1% | 54.5% | 47.7% | **−6.8** |
 | ViT-B/16 † | 46.9% | same as no adaptation | 54.2% | +7.3 vs no adaptation |
-| ConvNeXt-Tiny | in progress | | | |
+| ConvNeXt-Tiny | not yet run | | | |
 
-† ViT-B/16 was run on Apple M5 (MPS) from an ImageNet-C mirror, while the other models ran on an RTX 3060 Ti. See [`docs/results/vitb_weather_mps.md`](docs/results/vitb_weather_mps.md).
+† ViT-B/16 was run on an Apple M5 (MPS, bfloat16), while the other models ran on an RTX 3060 Ti, so its timings are not comparable. Its images are the same as ours: rerunning the unadapted model on our GPU matches its accuracy within 0.02 points per corruption. See [`docs/results/vitb_weather_mps.md`](docs/results/vitb_weather_mps.md).
 
 Main findings so far:
 
-- **The ResNet-50 baseline reproduces the paper.** On the full 50,000-image stream, TENT's error is within 1 point of the paper on all four corruptions.
-- **TENT fails on fog with LeViT-256.** Accuracy drops from 54.8% (Norm) to 26.7%, and entropy *rises* over the stream. The first fog gradient is about 12,800, compared with about 6 on ResNet-50. Fog is stable only at learning rates of 1e-6 or lower, and at those rates TENT is no better than Norm. The damage comes from updating the early and middle layers.
-- **TENT works on ViT-B/16 even without batch statistics.** It gains +7.3 points from the scale-and-shift update alone, and accuracy hardly changes with batch size. However, at lr 1e-3 the snow predictions collapse onto a few classes.
-- **Batch 1 fails on both BatchNorm models.** Accuracy drops to near chance, and LeViT predicts the same class 100% of the time.
+- **The ResNet-50 baseline reproduces the paper.** On the full 50,000-image stream, TENT's error is within about 1 point of the paper on each of the four corruptions, and TENT's gain over Norm grows from +4.2 to +8.2 points.
+- **Before adaptation, entropy tracks loss on every model.** Across the 20 corruption and severity splits, mean entropy and mean loss have a Spearman rank correlation of 1.00 (ResNet-50), 0.99 (LeViT) and 1.00 (ViT-B). TENT's objective is a sound signal at the start, including for LeViT on fog.
+- **TENT fails on fog with LeViT-256.** Accuracy drops from 54.8% (Norm) to 26.7%, and entropy *rises* over the stream. The first fog gradient is about 12,800, compared with 1 to 2 on the other corruptions and about 6 on ResNet-50. Fog is stable only at learning rates of 1e-6 or lower, and at those rates TENT is no better than Norm. A longer stream does not help (24.4% on fog at 50,000 images).
+- **TENT works on ViT-B/16 even without batch statistics.** It gains +7.3 points from the scale-and-shift update alone, most on fog (+12.8), and accuracy hardly changes with batch size.
+- **Batch 1 fails on both BatchNorm models.** Accuracy drops to near chance, and LeViT predicts the same class 100% of the time. Below batch 64, Norm and TENT are within 0.4 points of each other, so the small-batch failure comes from the batch statistics, not from TENT's update.
 
-The full experiment log with all numbers is in [`docs/findings.md`](docs/findings.md), and the plan is in [`docs/project_plan_TENT_only.md`](docs/project_plan_TENT_only.md).
+The full experiment log with all numbers is in [`docs/findings.md`](docs/findings.md), and the list of experiments with their status is in [`docs/experiments_list.md`](docs/experiments_list.md).
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
 | [`tnt-pytorch/`](tnt-pytorch/) | **Main project.** The TENT implementation, the experiment runner, configs for each model and the analysis scripts |
-| `tnt-pytorch/src/tnt_pytorch/` | `tent.py` (TENT), `experiments.py` (runner, metrics and cost profiling), `bn_stats.py` (E7), `data/` (ImageNet-C loader and download) |
+| `tnt-pytorch/src/tnt_pytorch/` | `tent.py` (TENT), `norm.py` (Norm), `experiments.py` (runner and cost profiling), `measure.py` (metrics), `bn_analysis.py` (E7), `bn_stats.py` (the batch-1 head fix), `data/` (ImageNet-C loader and download) |
 | `tnt-pytorch/cfgs/` | One YAML config per model (`resnet50_`, `levit_` and `vitb_weather.yaml`, …) |
 | `tnt-pytorch/scripts/plan.py` | Prints the command for every experiment run for one model |
-| `tnt-pytorch/analysis/` | Summary tables, plots, qualitative failure images and gradient analysis |
+| `tnt-pytorch/analysis/` | Summary tables (`summarize.py`), figures (`plots.py`) and example images (`qualitative.py`) |
 | [`tnt-flax/`](tnt-flax/) | A minimal JAX/Flax port of TENT (not used for the experiments) |
-| [`docs/`](docs/) | The project plan, findings log, paper notes and result tables (`docs/results/`) |
+| [`docs/`](docs/) | Findings log, experiment list, paper notes, report drafts and result tables (`docs/results/`) |
 
 ## How to run
 
@@ -128,15 +112,21 @@ uv run tnt-pytorch eval --config cfgs/imagenet_c_weather.yaml
 uv run tnt-pytorch eval --config cfgs/imagenet_c_weather.yaml --method norm
 uv run tnt-pytorch eval --config cfgs/imagenet_c_weather.yaml --method source
 
-# Run the experiments for one model (resnet50, levit or vitb)
-python scripts/plan.py --model levit                # print the commands
-python scripts/plan.py --model levit | bash          # run all core experiments
-python scripts/plan.py --model levit --only E2,E3 | bash
+# Run the reported experiments for one model (resnet50, levit or vitb)
+python scripts/plan.py --model levit --only E1,E2,E3,E4,E6,E7,E8,E9        # print the commands
+python scripts/plan.py --model levit --only E1,E2,E3,E4,E6,E7,E8,E9 | bash
+python scripts/plan.py --model levit --only E13 | bash                     # seed check
+
+# Raw entropy vs loss without TENT (all severities, one run per model)
+uv run --no-sync python -m tnt_pytorch.experiments run --config cfgs/levit_weather.yaml \
+    --name levit_raw_source --set adapt.method=source --set 'data.severities=[1,2,3,4,5]'
 
 # Build the summary tables and figures from outputs/
-uv run --no-sync python analysis/summarize.py --models resnet50,levit
-uv run --no-sync --with matplotlib python analysis/plots.py --models resnet50,levit
+uv run --no-sync python analysis/summarize.py --models resnet50,levit,vitb
+uv run --no-sync --with matplotlib python analysis/plots.py --models resnet50,levit,vitb
 ```
+
+Without `--only`, `plan.py` also prints E10 and E11, which are not part of the reported results.
 
 Each run writes its resolved config, `results.json`, `metrics.csv` and per-image predictions to `outputs/<run>/`. See [`tnt-pytorch/README.md`](tnt-pytorch/README.md) for every option, the Apple Silicon (MPS) instructions and how to use TENT as a library.
 
@@ -145,14 +135,14 @@ Run the tests with `uv run pytest`.
 ## Reproducibility
 
 - Seed 0. The image order is an explicit seeded index array, so the DataLoader worker count cannot change it.
-- Every timm checkpoint is pinned in its config. TENT uses the paper's ImageNet setting: SGD with momentum 0.9, lr 2.5e-4 at batch 64 (scaled linearly with batch size), one step per batch, and a reset before each corruption.
-- All results come from a single seed, so treat differences under about 0.5 points as noise.
+- Every timm checkpoint is pinned in its config. TENT uses the paper's ImageNet setting: SGD with momentum, lr 2.5e-4 at batch 64 (scaled linearly with batch size in E3), one step per batch, and a reset before each corruption. The paper does not state the momentum coefficient, and we use 0.9.
+- All reported results come from a single seed. Across three seeds (E13), the standard deviation of mean accuracy is under 0.35 points for no adaptation, Norm and ResNet-50's TENT, but 6.9 points for LeViT's TENT (mean 42.4%, against 54.5% for Norm). The direction of the LeViT result holds, while the size of its drop depends on the seed.
 
 ## References
 
 - D. Wang, E. Shelhamer, S. Liu, B. Olshausen, T. Darrell. **Tent: Fully Test-Time Adaptation by Entropy Minimization.** ICLR 2021. [arXiv:2006.10726](https://arxiv.org/abs/2006.10726). Our notes are in [`docs/tent-paper-notes.md`](docs/tent-paper-notes.md).
 - D. Hendrycks, T. Dietterich. **Benchmarking Neural Network Robustness to Common Corruptions and Perturbations** (ImageNet-C). ICLR 2019.
-- Models: ResNet-50 (He et al., 2016), ConvNeXt (Liu et al., 2022), LeViT (Graham et al., 2021) and ViT (Dosovitskiy et al., 2021), all loaded through [timm](https://github.com/huggingface/pytorch-image-models).
+- Models: ResNet-50 (He et al., 2016), LeViT (Graham et al., 2021), ViT (Dosovitskiy et al., 2021) and ConvNeXt (Liu et al., 2022), all loaded through [timm](https://github.com/huggingface/pytorch-image-models).
 
 ## License
 
