@@ -3,6 +3,8 @@
     uv run --no-sync --with matplotlib python analysis/plots.py [--outputs outputs] \\
         [--models resnet50,convnext,vitb,levit] [--stream-window 500]
 
+Main      e2_corruptions.png        accuracy per corruption and mean, one bar per method, one panel per model (E2)
+Main      e12_severity.png          accuracy against severity 1-5 (E12 and E2): mean of the corruptions, and fog alone
 Figure 1  e3_batch_size_sweep.png   accuracy vs batch size, one line per method, one panel per model
 Figure 3b e6_stream.png             accuracy and entropy over the batch-64 stream, per corruption (E2)
 Figure 4  e7_bn_statistics.png      per-layer noise (batch vs weather statistics) vs depth, per batch size
@@ -103,8 +105,19 @@ def save(fig: Any, path: Path) -> None:
 
 
 def panels(count: int, width: float = 3.4, height: float = 3.0) -> tuple[Any, list[Any]]:
-    fig, axes = plt.subplots(1, count, figsize=(width * count, height), squeeze=False)
+    fig, axes = plt.subplots(1, count, figsize=(width * count, height), squeeze=False, layout="constrained")
     return fig, list(axes[0])
+
+
+def legend_right(fig: Any, axes: Any) -> None:
+    """One legend for the whole figure, right of the panels, with every series from any panel (a series
+    missing from the last panel, such as Norm on LayerNorm models, still appears)."""
+    seen: dict[str, Any] = {}
+    for ax in axes:
+        for handle, label in zip(*ax.get_legend_handles_labels()):
+            seen.setdefault(label, handle)
+    if seen:
+        fig.legend(list(seen.values()), list(seen), loc="outside right center", fontsize=8)
 
 
 def batch_axis(ax: Any, sizes: list[int]) -> None:
@@ -128,6 +141,109 @@ def accuracy(rows: list[dict[str, Any]], run: str) -> float:
     return 100 * mean(r["accuracy"] for r in rows if r["run"] == run)
 
 
+def fig_corruptions(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
+    """Accuracy per corruption and mean accuracy (E2, severity 5, batch 64), one panel per model, one bar per
+    method. The number above each TENT bar is TENT minus Norm, or minus no adaptation for models without
+    BatchNorm (where Norm is the same as no adaptation)."""
+    shown = [m for m in models if has_run(rows, f"{m}_e2_tent")]
+    if not shown:
+        return
+    groups = [*CORRUPTIONS, "mean"]
+    fig, axes = plt.subplots(1, len(shown), figsize=(3.7 * len(shown), 3.6), squeeze=False, layout="constrained")
+    axes = list(axes[0])
+    width = 0.27
+    for ax, m in zip(axes, shown):
+        present = [
+            (slot, method, label) for slot, (method, label) in enumerate(METHODS) if has_run(rows, f"{m}_e2_{method}")
+        ]
+        values: dict[str, list[float]] = {}
+        for slot, method, label in present:
+            run = f"{m}_e2_{method}"
+            values[method] = [
+                100 * mean(r["accuracy"] for r in rows if r["run"] == run and r["corruption"] == c) for c in CORRUPTIONS
+            ] + [accuracy(rows, run)]
+        offsets = {method: (k - (len(present) - 1) / 2) * width for k, (_, method, _) in enumerate(present)}
+        for slot, method, label in present:
+            xs = [g + offsets[method] for g in range(len(groups))]
+            ax.bar(xs, values[method], width=width - 0.03, color=SERIES[slot], label=label, zorder=3)
+        reference = "norm" if "norm" in values else "source"
+        for g in range(len(groups)):
+            delta = values["tent"][g] - values[reference][g]
+            ax.annotate(
+                f"{delta:+.1f}".replace("-", "\u2212"),
+                (g + offsets["tent"], values["tent"][g]),
+                textcoords="offset points",
+                xytext=(0, 3),
+                ha="center",
+                fontsize=7,
+                color=INK if delta < 0 else INK_2,
+                fontweight="bold" if delta < 0 else "normal",
+            )
+        ax.axvline(len(CORRUPTIONS) - 0.5, color=GRID, lw=1.0)
+        ax.set_xticks(range(len(groups)))
+        ax.set_xticklabels(groups)
+        ax.set_ylim(0, 100)
+        ax.grid(axis="x", visible=False)
+        ax.set_title(m, loc="left")
+    axes[0].set_ylabel("top-1 accuracy (%)")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="outside lower center", ncol=len(labels), fontsize=8.5)
+    fig.suptitle(
+        "Accuracy per corruption, severity 5, batch 64\n"
+        "Numbers above the TENT bars: TENT minus Norm (minus no adaptation for models without BatchNorm)",
+        x=0.01,
+        ha="left",
+        fontsize=10,
+    )
+    save(fig, out / "e2_corruptions.png")
+
+
+def fig_severity(rows: list[dict[str, Any]], models: list[str], out: Path, focus: str = "fog") -> None:
+    """Accuracy against corruption severity (E12 for severities 1-4, E2 for severity 5), one column per model.
+    Top row: mean accuracy over the four corruptions. Bottom row: the `focus` corruption alone."""
+    pattern = re.compile(r"_e12_(?P<method>\w+?)_s(?P<severity>\d)$")
+    shown = [m for m in models if any(r["run"].startswith(f"{m}_e12_") for r in rows)]
+    if not shown:
+        return
+    fig, axes = plt.subplots(
+        2, len(shown), figsize=(3.4 * len(shown) + 1.2, 6.0), squeeze=False, sharey=True, layout="constrained"
+    )
+    for k, m in enumerate(shown):
+        for slot, (method, label) in enumerate(METHODS):
+            runs = {5: f"{m}_e2_{method}"} if has_run(rows, f"{m}_e2_{method}") else {}
+            for run in {r["run"] for r in rows if r["run"].startswith(f"{m}_e12_{method}_")}:
+                match = pattern.search(run)
+                if match and match["method"] == method:
+                    runs[int(match["severity"])] = run
+            if not runs:
+                continue
+            severities = sorted(runs)
+            means = [accuracy(rows, runs[v]) for v in severities]
+            line(axes[0][k], severities, means, slot, label)
+            focused = [
+                [100 * r["accuracy"] for r in rows if r["run"] == runs[v] and r["corruption"] == focus]
+                for v in severities
+            ]
+            pairs = [(v, f[0]) for v, f in zip(severities, focused) if f]
+            if pairs:
+                line(axes[1][k], [p[0] for p in pairs], [p[1] for p in pairs], slot, label)
+        axes[0][k].set_title(m, loc="left")
+        for row in (0, 1):
+            axes[row][k].set_xticks([1, 2, 3, 4, 5])
+            axes[row][k].set_ylim(0, 100)
+        axes[1][k].set_xlabel("corruption severity")
+    axes[0][0].set_ylabel("mean top-1 accuracy (%)")
+    axes[1][0].set_ylabel(f"{focus} accuracy (%)")
+    legend_right(fig, [ax for row in axes for ax in row])
+    fig.suptitle(
+        f"Accuracy against severity, batch 64 (top: mean of the four corruptions; bottom: {focus} only)",
+        x=0.01,
+        ha="left",
+        fontsize=10,
+    )
+    save(fig, out / "e12_severity.png")
+
+
 def fig_batch(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
     """Figure 1: accuracy vs batch size, one panel per model."""
     shown = [m for m in models if runs_matching(rows, rf"^{m}_e3_")]
@@ -148,9 +264,10 @@ def fig_batch(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
             if points:
                 line(ax, [p[0] for p in points], [p[1] for p in points], slot, label)
         batch_axis(ax, sizes)
+        ax.set_ylim(0, 100)
         ax.set_title(m, loc="left")
-        ax.set_ylabel("top-1 accuracy (%)")
-    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+        ax.set_ylabel("mean top-1 accuracy (%)")
+    legend_right(fig, axes)
     fig.suptitle("Accuracy vs batch size (ImageNet-C weather, severity 5)", x=0.01, ha="left", fontsize=10)
     save(fig, out / "e3_batch_size_sweep.png")
 
@@ -164,7 +281,11 @@ def fig_stream(
     if not shown:
         return
     fig, axes = plt.subplots(
-        2 * len(shown), len(CORRUPTIONS), figsize=(3.0 * len(CORRUPTIONS), 4.6 * len(shown)), squeeze=False
+        2 * len(shown),
+        len(CORRUPTIONS),
+        figsize=(3.0 * len(CORRUPTIONS) + 1.4, 4.4 * len(shown)),
+        squeeze=False,
+        layout="constrained",
     )
     for block, m in enumerate(shown):
         for column, corruption in enumerate(CORRUPTIONS):
@@ -184,7 +305,7 @@ def fig_stream(
             if column == 0:
                 top.set_ylabel(f"accuracy per {window} images (%)")
                 bottom.set_ylabel("mean entropy (nats)")
-    axes[0][-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+    legend_right(fig, [ax for row in axes for ax in row])
     noise = 100 * math.sqrt(0.25 / window)  # one std of a window's accuracy near 50%, from sampling alone
     fig.suptitle(
         f"Over the stream, batch 64, windows of {window} images (sampling noise about ±{noise:.1f} points; "
@@ -226,10 +347,11 @@ def fig_lr(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
                 if baseline is not None:
                     ax.axhline(100 * baseline["accuracy"], color=SERIES[slot], lw=1.0, ls=(0, (4, 3)), alpha=0.8)
         ax.set_xscale("log")
+        ax.set_ylim(0, 100)
         ax.set_xlabel("TENT learning rate (batch 64)")
         ax.set_ylabel("top-1 accuracy (%)")
         ax.set_title(m, loc="left")
-    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+    legend_right(fig, axes)
     fig.suptitle(
         "Learning-rate sensitivity (dashed: Norm where available, otherwise no adaptation)",
         x=0.01,
@@ -256,7 +378,7 @@ def fig_grad(outputs: Path, rows: list[dict[str, Any]], models: list[str], out: 
         ax.set_xlabel("update (batch of 64)")
         ax.set_ylabel("gradient norm (adapted parameters)")
         ax.set_title(m, loc="left")
-    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+    legend_right(fig, axes)
     fig.suptitle("Size of TENT's updates over the stream", x=0.01, ha="left", fontsize=10)
     save(fig, out / "e9_gradient_norm.png")
 
@@ -287,7 +409,7 @@ def fig_bn(outputs: Path, models: list[str], out: Path) -> None:
         ax.set_xlabel("relative depth (0 = first BatchNorm, 1 = last)")
         ax.set_ylabel("mean distance (training std units)")
         ax.set_title(m, loc="left")
-    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+    legend_right(fig, axes)
     fig.suptitle("BatchNorm statistics: weather shift vs small-batch noise, by layer", x=0.01, ha="left", fontsize=10)
     save(fig, out / "e7_bn_statistics.png")
 
@@ -306,8 +428,9 @@ def fig_entropy_loss(
     outputs: Path, models: list[str], out: Path, severities: tuple[int, ...] = (1, 2, 3, 4, 5), max_points: int = 1500
 ) -> None:
     """Raw data without TENT: one dot per image, entropy (x) against cross-entropy loss with the true label (y),
-    correct predictions as circles and wrong ones as crosses. One figure per model; one panel per corruption
-    (columns) and severity (rows). Panel statistics use every image; at most `max_points` dots are drawn."""
+    correct predictions as circles and wrong ones as crosses. One figure per model: corruptions in columns,
+    severities in rows, shared axes. Each panel's title gives accuracy, mean entropy and mean loss over every
+    image; at most `max_points` dots are drawn per panel."""
     import numpy as np
 
     rng = np.random.default_rng(0)
@@ -322,10 +445,11 @@ def fig_entropy_loss(
         fig, axes = plt.subplots(
             len(rows_s),
             len(cols_c),
-            figsize=(3.0 * len(cols_c), 2.7 * len(rows_s)),
+            figsize=(2.7 * len(cols_c) + 0.6, 2.25 * len(rows_s) + 0.9),
             sharex=True,
             sharey=True,
             squeeze=False,
+            layout="constrained",
         )
         ymax = max(float(np.percentile(d["loss"], 99.5)) for d in grid.values())
         for r, severity in enumerate(rows_s):
@@ -337,48 +461,56 @@ def fig_entropy_loss(
                     continue
                 entropy, loss = data["entropy"], data["loss"]
                 right = data["preds"] == data["labels"]
-                inside = np.flatnonzero(loss <= ymax * 1.05)  # the loss axis is clipped; the stats text sits above it
+                inside = np.flatnonzero(loss <= ymax)  # the loss axis is clipped at the 99.5th percentile
                 shown = rng.choice(inside, size=min(max_points, len(inside)), replace=False)
                 for slot, mask, label, marker in ((0, right, "correct", "o"), (1, ~right, "wrong", "x")):
                     pick = shown[mask[shown]]
                     ax.scatter(
                         entropy[pick],
                         loss[pick],
-                        s=9,
+                        s=7,
                         color=SERIES[slot],
                         marker=marker,
-                        alpha=0.55,
-                        linewidths=0.9 if marker == "x" else 0,
+                        alpha=0.5,
+                        linewidths=0.8 if marker == "x" else 0,
                         label=label,
+                        rasterized=True,
                         zorder=3,
                     )
                 ax.axvline(math.log(1000), color=INK_2, lw=0.6, ls=":")  # uniform prediction
-                ax.text(
-                    0.03,
-                    0.97,
-                    f"entropy {entropy.mean():.2f} · loss {loss.mean():.2f} · acc {100 * right.mean():.1f}%",
-                    transform=ax.transAxes,
-                    va="top",
-                    fontsize=7.5,
+                ax.set_title(
+                    f"acc {100 * right.mean():.1f}%   H {entropy.mean():.2f}   loss {loss.mean():.2f}",
+                    loc="left",
+                    fontsize=8,
                     color=INK_2,
                 )
-                ax.set_title(f"{corruption}, severity {severity}", loc="left")
+                if r == 0:
+                    ax.annotate(
+                        corruption,
+                        xy=(0.5, 1.0),
+                        xytext=(0, 18),
+                        xycoords="axes fraction",
+                        textcoords="offset points",
+                        ha="center",
+                        va="bottom",
+                        fontsize=10.5,
+                        color=INK,
+                    )
                 if k == 0:
-                    ax.set_ylabel("cross-entropy loss")
-                if r == len(rows_s) - 1:
-                    ax.set_xlabel("entropy (nats)")
+                    ax.set_ylabel(f"severity {severity}", fontsize=10, color=INK)
         axes[0][0].set_xlim(0, math.log(1000) + 0.2)
-        axes[0][0].set_ylim(0, ymax * 1.25)  # headroom for the statistics line
-        axes[0][-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8, markerscale=1.6)
-        fig.suptitle(f"{model}, no adaptation: entropy vs loss per image", x=0.01, ha="left", fontsize=10)
-        fig.text(
-            0.01,
-            -0.01,
-            f"One dot per image (at most {max_points} drawn per panel; the numbers use all images). "
-            "Loss axis clipped at the 99.5th percentile. Dotted line: ln 1000, a uniform prediction.",
-            fontsize=7.5,
-            color=INK_2,
+        axes[0][0].set_ylim(0, ymax)
+        fig.supxlabel("entropy (nats)", fontsize=9, color=INK_2)
+        fig.supylabel("cross-entropy loss with the true label", fontsize=9, color=INK_2)
+        handles, labels = axes[0][0].get_legend_handles_labels()
+        fig.legend(handles, labels, loc="outside upper right", ncol=2, fontsize=8, markerscale=2)
+        fig.suptitle(
+            f"{model}, no adaptation: entropy vs loss per image\n"
+            f"Panel titles use all images; at most {max_points} dots drawn per panel; loss axis clipped at the 99.5th "
+            "percentile; dotted line: ln 1000 (uniform prediction).",
+            x=0.01,
             ha="left",
+            fontsize=10,
         )
         save(fig, out / f"raw_entropy_loss_{model}.png")
 
@@ -387,8 +519,10 @@ def fig_entropy_loss_sets(
     outputs: Path, models: list[str], out: Path, severities: tuple[int, ...] = (1, 2, 3, 4, 5)
 ) -> None:
     """Figure 2 (as in the TENT paper): no adaptation, one point per corruption and severity at that split's
-    mean entropy (x, needs no labels) and mean cross-entropy loss (y, needs labels). One panel per model, with
-    the Spearman rank correlation over its points; a line joins each corruption's severities in order."""
+    mean entropy (x, needs no labels) and mean cross-entropy loss (y, needs labels). One panel per model with
+    the Spearman rank correlation over its points. A line joins each corruption's severities in order; marker
+    size grows with severity, and only the mildest and strongest severities are numbered, to keep the
+    crowded low-severity corner readable."""
     found = []
     for model in models:
         points = {
@@ -401,7 +535,9 @@ def fig_entropy_loss_sets(
             found.append((model, points))
     if not found:
         return
-    fig, axes = panels(len(found), width=4.2, height=3.6)
+    fig, axes = plt.subplots(1, len(found), figsize=(3.9 * len(found), 3.9), squeeze=False, layout="constrained")
+    axes = list(axes[0])
+    low, high = min(severities), max(severities)
     for ax, (model, points) in zip(axes, found):
         for slot, corruption in enumerate(CORRUPTIONS):
             mine = sorted((s, xy) for (c, s), xy in points.items() if c == corruption)
@@ -409,11 +545,11 @@ def fig_entropy_loss_sets(
                 continue
             xs = [xy[0] for _, xy in mine]
             ys = [xy[1] for _, xy in mine]
-            ax.plot(xs, ys, color=SERIES[slot], lw=1.0, alpha=0.6, zorder=2)
+            ax.plot(xs, ys, color=SERIES[slot], lw=1.2, alpha=0.7, zorder=2)
             ax.scatter(
                 xs,
                 ys,
-                s=[16 + 10 * s for s, _ in mine],
+                s=[14 + 12 * (s - low) for s, _ in mine],
                 color=SERIES[slot],
                 marker=MARKERS[slot],
                 edgecolors=SURFACE,
@@ -422,25 +558,41 @@ def fig_entropy_loss_sets(
                 zorder=3,
             )
             for severity, (x, y) in mine:
-                ax.annotate(str(severity), (x, y), textcoords="offset points", xytext=(5, -3), fontsize=7, color=INK_2)
+                if severity in (low, high):
+                    ax.annotate(
+                        str(severity),
+                        (x, y),
+                        textcoords="offset points",
+                        xytext=(6, -2) if severity == high else (-9, 3),
+                        fontsize=7.5,
+                        color=SERIES[slot],
+                        fontweight="bold",
+                    )
         values = list(points.values())
         rho = spearman([v[0] for v in values], [v[1] for v in values])
-        rho_text = f"ρ = {rho:.2f}" if math.isfinite(rho) else "ρ: too few points"
-        ax.set_title(f"{model}   {rho_text} (n = {len(values)})", loc="left")
+        rho_text = f"Spearman ρ = {rho:.2f}" if math.isfinite(rho) else "ρ: too few points"
+        ax.set_title(f"{model}", loc="left", fontsize=11, color=INK)
+        ax.text(
+            0.03,
+            0.97,
+            f"{rho_text}\nn = {len(values)} splits",
+            transform=ax.transAxes,
+            va="top",
+            fontsize=8.5,
+            color=INK_2,
+        )
         ax.set_xlabel("mean entropy (nats)")
-        ax.set_ylabel("mean cross-entropy loss")
-    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+        ax.margins(0.08)
+    axes[0].set_ylabel("mean cross-entropy loss")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="outside lower center", ncol=len(labels), fontsize=8.5, markerscale=1.0)
     fig.suptitle(
-        "No adaptation: entropy vs loss, one point per corruption and severity", x=0.01, ha="left", fontsize=10
-    )
-    fig.text(
-        0.01,
-        -0.07,
-        "Numbers next to points are severities (larger marker = stronger corruption). "
-        "ρ = Spearman rank correlation over all points in the panel.",
-        fontsize=7.5,
-        color=INK_2,
+        "No adaptation: mean entropy vs mean loss, one point per corruption and severity\n"
+        f"Lines join severities {low} to {high} of each corruption (larger marker = stronger); "
+        f"numbers mark severities {low} and {high}.",
+        x=0.01,
         ha="left",
+        fontsize=10,
     )
     save(fig, out / "raw_entropy_loss_sets.png")
 
@@ -461,6 +613,8 @@ def main() -> int:
     style()
     out = args.outputs / "figures"
     fig_batch(rows, models, out)
+    fig_corruptions(rows, models, out)
+    fig_severity(rows, models, out)
     fig_stream(args.outputs, rows, models, out, window=args.stream_window)
     severities = tuple(int(s) for s in args.severities.split(",") if s.strip())
     fig_entropy_loss_sets(args.outputs, models, out, severities)

@@ -86,11 +86,12 @@ modifications, on the ImageNet-C weather subset (snow, frost, fog, brightness). 
   BatchNorm layers that see one value per image (BatchNorm after pooling, LeViT's two heads) keep their
   training statistics and are not trained. It's used only where TENT can't run without it: LeViT at batch
   size 1, where PyTorch raises an error. `scripts/plan.py` turns it on for those runs and labels them.
-  Experiment 10 turns it on at larger batches to measure what it changes. The layers are found by a dry
-  forward pass, not by name.
+  The layers are found by a dry forward pass, not by name.
 - **Per-run metrics**: accuracy, entropy (TENT's loss), collapse rate (share of predictions in the most
-  common class) and mean confidence, plus per-image predictions in stream order, from which
-  `analysis/summarize.py` computes macro precision, recall and F1 and accuracy/entropy over the stream.
+  common class) and mean confidence, plus per-image predictions in stream order (predicted class,
+  entropy, confidence and the cross-entropy loss with the true label, which is for analysis only), from
+  which the analysis scripts compute accuracy and entropy over the stream. `analysis/summarize.py` also
+  computes macro precision, recall and F1, which the study does not report.
 - **Confidence-shortcut log** (`experiment.track_norm`): the mean scale of the norm layer right before
   the classifier after every batch (on by default for the LayerNorm models).
 - **Update-size log** (`experiment.log_gradients: true`, experiment 9): the gradient norm and the
@@ -100,8 +101,9 @@ modifications, on the ImageNet-C weather subset (snow, frost, fog, brightness). 
   state and activations.
 - A **BatchNorm statistics** command (experiment 7): per layer, how far the weather shifts the
   statistics and how noisy batches of 1, 4, 16, 64 images are, forward passes only.
-- Diagnostic ablations: `experiment.frozen_prefixes` / `experiment.trainable_prefixes` (which layers TENT
-  adapts; experiment 11 freezes the final norm) and `experiment.bn_source_prefixes` (stage swap).
+- Diagnostic options: `experiment.frozen_prefixes` / `experiment.trainable_prefixes` (which layers TENT
+  adapts) and `experiment.bn_source_prefixes` (stage swap). They were used for diagnostics recorded in
+  `docs/findings.md` and are not part of the reported results.
 
 Every config pins a timm checkpoint and uses seed 0, severity 5 and the 10,000-image test subset:
 
@@ -110,17 +112,20 @@ Every config pins a timm checkpoint and uses seed 0, severity 5 and the 10,000-i
 | `cfgs/resnet50_weather.yaml` | `resnet50.tv_in1k` (baseline) | BatchNorm |
 | `cfgs/levit_weather.yaml` | `levit_256.fb_dist_in1k` | BatchNorm (2 after pooling) |
 | `cfgs/vitb_weather.yaml` | `vit_base_patch16_224.orig_in21k_ft_in1k` | LayerNorm |
-| `cfgs/mobilenetv2_weather.yaml` | `mobilenetv2_100.ra_in1k` | BatchNorm |
-| `cfgs/edgenext_weather.yaml` | `edgenext_small.usi_in1k` | LayerNorm |
+| `cfgs/convnext_weather.yaml` | `convnext_large.fb_in22k_ft_in1k` (ConvNeXt-Large, 224 × 224) | LayerNorm |
 
-`scripts/plan.py` prints every run for one model. Core: E1-E4, E6-E11; optional: E12, E13, A (see the
-script's docstring for what each one is):
+The configs for MobileNetV2 and EdgeNeXt (`cfgs/mobilenetv2_weather.yaml`, `cfgs/edgenext_weather.yaml`) are
+left from an earlier plan and are not used in the study.
+
+`scripts/plan.py` prints every run for one model (see the script's docstring for what each one is). The
+reported experiments are E1-E4 and E6-E9, plus the severity sweep E12 and the seed check E13 (see `docs/standard_protocol.md`).
+E10, E11 and A are still printed by default but are not part of the reported results, so pass `--only`:
 
 ```bash
-python scripts/plan.py --model levit                 # inspect the commands
-python scripts/plan.py --model levit | bash          # run the core experiments
+python scripts/plan.py --model levit --only E1,E2,E3,E4,E6,E7,E8,E9          # inspect the commands
+python scripts/plan.py --model levit --only E1,E2,E3,E4,E6,E7,E8,E9 | bash   # run them
 python scripts/plan.py --model levit --only E3 | bash
-CUDA_VISIBLE_DEVICES=1 python scripts/plan.py --model levit --only E8,E9,E10 | bash
+CUDA_VISIBLE_DEVICES=1 python scripts/plan.py --model levit --only E8,E9 | bash
 ```
 
 ### Vanilla ViT-B/16 on Apple Silicon
@@ -133,19 +138,19 @@ uv sync --locked --no-default-groups --group dev
 uv run --no-sync tnt-pytorch download --root data
 uv run --no-sync python scripts/plan.py --model vitb --only E1 \
     --set runtime.device=mps | bash -e
-uv run --no-sync python scripts/plan.py --model vitb --only E2,E3,E4,E8,E9,E11 \
+uv run --no-sync python scripts/plan.py --model vitb --only E2,E3,E4,E8,E9 \
     --set runtime.device=mps | bash -e
-uv run --no-sync python analysis/summarize.py --models vitb --stream-window 256
-uv run --no-sync --with matplotlib python analysis/plots.py --models vitb --stream-window 256
+uv run --no-sync python analysis/summarize.py --models vitb
+uv run --no-sync --with matplotlib python analysis/plots.py --models vitb
 uv run --no-sync python analysis/qualitative.py --corruption fog \
     --source-dir outputs/vitb_e2_source --adapted-dir outputs/vitb_e2_tent
 ```
 
 The main comparison uses batch 64 and the first 10,000 images of the seed-0 shuffle per severity-5 corruption.
 The config uses BF16 autocast and one SGD update per batch with a learning rate of `0.00025` at batch 64.
-The ViT-B report uses 256-image stream windows. Both analysis scripts default to 500 images per window.
-Norm and no adaptation are equivalent on ViT-B/16, which has LayerNorm. E11 freezes the final LayerNorm
-for a paired diagnostic against E3 at the same batch sizes. Use the Mac timing to compare no adaptation and
+The analysis uses 500-image stream windows for every model (the default). The first ViT-B results in
+`docs/results/vitb_weather_mps.md` were summarized with 256-image windows.
+Norm and no adaptation are equivalent on ViT-B/16, which has LayerNorm. Use the Mac timing to compare no adaptation and
 TENT on that Mac. CUDA peak and activation memory measurements are unavailable on MPS.
 
 If the severity-5 images are already extracted to a different root, pass `--set data.root=/path/to/data`
@@ -182,11 +187,11 @@ severity, with Spearman's rank correlation) and `raw_entropy_loss_<model>.png` (
 ```bash
 uv run --no-sync python -m tnt_pytorch.experiments run --config cfgs/levit_weather.yaml \
     --name levit_raw_source --set adapt.method=source --set 'data.severities=[1,2,3,4,5]'
-uv run --no-sync --with matplotlib python analysis/plots.py --models levit --stream-window 5000
+uv run --no-sync --with matplotlib python analysis/plots.py --models resnet50,levit,vitb
 ```
 
-`--stream-window N` sets the window of the accuracy/entropy stream figure; a non-default value writes
-`e6_stream_w<N>.png` next to `e6_stream.png`.
+`--stream-window N` sets the window of the accuracy/entropy stream figure. The study uses the default of
+500 images; a non-default value writes `e6_stream_w<N>.png` next to `e6_stream.png`.
 
 ## Reproducibility
 

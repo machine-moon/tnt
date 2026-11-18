@@ -84,6 +84,13 @@ MODELS = {
         last_stage=("stages.3",),
         final_norm="head.norm",
     ),
+    "convnext": ModelPlan(
+        "cfgs/convnext_weather.yaml",
+        has_batchnorm=False,
+        first_stage=("stem", "stages.0"),
+        last_stage=("stages.3",),
+        final_norm="head.norm",
+    ),
     "vitb": ModelPlan(
         "cfgs/vitb_weather.yaml",
         has_batchnorm=False,

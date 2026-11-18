@@ -1,5 +1,7 @@
 # Experiments (LeViT-256 branch; same plan for every model)
 
+**Update 2026-11-18:** the study now uses four models (ResNet-50, LeViT-256, ViT-B/16 and ConvNeXt-Large), and E12 (severity sweep) is a standard experiment for all of them. The current protocol, with what is still to run for each model, is in `docs/standard_protocol.md`. The entries below are the experiment record for ResNet-50 and LeViT.
+
 Status as of 2026-11-15. Result lines are for LeViT-256 unless they name ResNet-50. ViT-B results (teammate): `docs/results/vitb_weather_mps.md`. ConvNeXt-Tiny: not run.
 
 All runs use the ImageNet-C weather subset (snow, frost, fog, brightness) at severity 5 and seed 0. TENT is run as published, with the head fix off, unless stated. **Stream length is 10,000 images per corruption (the first 10,000 of a seeded shuffle of the 50,000), except E1 and E7 (2,048 images) and E2 at 50,000 where marked.**

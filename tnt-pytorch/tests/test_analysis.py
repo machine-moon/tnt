@@ -171,6 +171,9 @@ def test_plan_prints_runs_for_every_model() -> None:
     assert "vitb_e2_tent" in vitb and "vitb_e2_norm" not in vitb and "vitb_e7" not in vitb
     assert "vitb_e11_tent_nofinal_bs4" in vitb and "experiment.frozen_prefixes=[norm]" in vitb
     assert "experiment.track_norm=norm" in vitb and "vitb_e10" not in vitb
+    convnext = _plan("--model", "convnext", "--only", "E1,E2,E3,E4,E6,E7,E8,E9,E13")
+    assert "convnext_e2_tent" in convnext and "convnext_e2_norm" not in convnext and "convnext_e7" not in convnext
+    assert "convnext_e13_tent_seed1" in convnext and "convnext_e9_tent_grad_bs64" in convnext
     shim = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "levit_plan.py"), "--only", "E4", "--runner", "python"],
         capture_output=True,
@@ -189,6 +192,7 @@ def test_model_configs_load_with_pinned_tags() -> None:
         ("mobilenetv2", "mobilenetv2_100.ra_in1k", None),
         ("edgenext", "edgenext_small.usi_in1k", "head.norm"),
         ("vitb", "vit_base_patch16_224.orig_in21k_ft_in1k", "norm"),
+        ("convnext", "convnext_large.fb_in22k_ft_in1k", "head.norm"),
     ):
         config, exp = load_experiment(ROOT / "cfgs" / f"{name}_weather.yaml")
         assert config.model.name == tag
@@ -246,6 +250,8 @@ def test_summary_builds_from_real_runs(tmp_path: Path) -> None:
         cwd=ROOT,
     )
     for figure in (
+        "e2_corruptions",
+        "e12_severity",
         "e3_batch_size_sweep",
         "e6_stream",
         "e8_learning_rate",
