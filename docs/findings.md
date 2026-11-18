@@ -938,6 +938,13 @@ Not claimed: why the gradient is so large; the batch-1 explanation (hypothesis).
 - ConvNeXt-Tiny is not run. ViT-B is run by a teammate (below).
 - Report: 4 to 6 pages excluding references; sections 1 to 6 as in the guidelines; README for the code.
 
+## Protocol update (2026-11-18, group decision)
+
+- Four models: ResNet-50, LeViT-256, ViT-B/16 and ConvNeXt-Large (`convnext_large.fb_in22k_ft_in1k`, 224 × 224, config `cfgs/convnext_weather.yaml`). ConvNeXt-Tiny is no longer planned.
+- One standard protocol for all four models: `docs/standard_protocol.md`. Figures, tables and metrics: `docs/figures_and_metrics.md`.
+- E12 (severity sweep, severities 1-4, with gradient logging on the TENT runs) is now a standard experiment for all four models.
+- The independent study by a teammate (`main.pdf`: ConvNeXt-Large and ResNet-RS-420, 1,000 images, batch 16, all severities) uses a different protocol, so its numbers are not combined with ours. The comparison is in `docs/experiment_comparison.md`.
+
 ## ViT-B/16 (teammate, 2026-11-14): pointer
 
 Full results and protocol: `docs/results/vitb_weather_mps.md`. Model `vit_base_patch16_224.orig_in21k_ft_in1k` (LayerNorm only, so no adaptation is also the Norm baseline);
