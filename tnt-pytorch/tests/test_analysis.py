@@ -25,6 +25,7 @@ from common import (  # noqa: E402
     classification_metrics,
     collapse_per_window,
     expected_calibration_error,
+    spearman,
     stream_windows,
 )
 
@@ -47,6 +48,15 @@ def test_ece_and_stream_windows() -> None:
     assert collapse_per_window(preds, window=4) == [0.25, 1.0]
     assert accuracy_per_window(np.zeros(8), preds, window=4) == [0.25, 1.0]
     assert stream_windows(np.arange(8), window=4) == [1.5, 5.5]
+
+
+def test_spearman_rank_correlation() -> None:
+    assert spearman([1, 2, 3, 4], [10, 20, 30, 40]) == pytest.approx(1.0)
+    assert spearman([1, 2, 3, 4], [1, 4, 9, 100]) == pytest.approx(1.0)  # ranks only, not linear
+    assert spearman([1, 2, 3, 4], [4, 3, 2, 1]) == pytest.approx(-1.0)
+    assert spearman([1, 2, 3], [1, 1, 2]) == pytest.approx(0.8660254)  # tie gets the average rank
+    assert np.isnan(spearman([1, 2], [1, 2]))  # too few points
+    assert np.isnan(spearman([1, 1, 1], [1, 2, 3]))  # no spread
 
 
 def test_macro_precision_recall_f1() -> None:
@@ -235,7 +245,14 @@ def test_summary_builds_from_real_runs(tmp_path: Path) -> None:
         check=True,
         cwd=ROOT,
     )
-    for figure in ("e3_batch_size_sweep", "e6_stream", "e8_learning_rate", "e9_gradient_norm"):
+    for figure in (
+        "e3_batch_size_sweep",
+        "e6_stream",
+        "e8_learning_rate",
+        "e9_gradient_norm",
+        "raw_entropy_loss_sets",
+        "raw_entropy_loss_tiny",
+    ):
         assert (outputs / "figures" / f"{figure}.png").is_file(), figure
 
 

@@ -127,7 +127,8 @@ def load_bn_stats(outputs: str | Path, run: str) -> list[dict[str, Any]]:
 
 
 def load_predictions(outputs: str | Path, run: str, corruption: str, severity: int) -> dict[str, Any] | None:
-    """``indices, labels, preds, entropy, confidence`` (plus ``probe_per_batch`` and ``batch_sizes`` when
+    """``indices, labels, preds, entropy, confidence, loss`` (``loss`` = per-image cross-entropy; absent in
+    runs made before it was recorded) (plus ``probe_per_batch`` and ``batch_sizes`` when
     the run used ``experiment.track_norm``) of one split, in stream order, or None."""
     import numpy as np
 
@@ -194,6 +195,25 @@ def stream_windows(values: Any, window: int = 500) -> list[float]:
 
     values = np.asarray(values, dtype=float)
     return [float(values[start : start + window].mean()) for start in range(0, len(values) - window + 1, window)]
+
+
+def spearman(x: Any, y: Any) -> float:
+    """Spearman rank correlation (ties get their average rank); nan with fewer than 3 points or no spread."""
+    import numpy as np
+
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    if x.size < 3 or x.size != y.size:
+        return float("nan")
+
+    def ranks(values: Any) -> Any:
+        _, inverse, counts = np.unique(values, return_inverse=True, return_counts=True)
+        start = np.concatenate(([0], np.cumsum(counts)[:-1]))
+        return (start + (counts - 1) / 2)[inverse]
+
+    rx, ry = ranks(x), ranks(y)
+    if rx.std() == 0 or ry.std() == 0:
+        return float("nan")
+    return float(np.corrcoef(rx, ry)[0, 1])
 
 
 def expected_calibration_error(confidence: Any, correct: Any, bins: int = 15) -> float:

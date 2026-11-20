@@ -8,6 +8,15 @@ Figure 3b e6_stream.png             accuracy and entropy over the batch-64 strea
 Figure 4  e7_bn_statistics.png      per-layer noise (batch vs weather statistics) vs depth, per batch size
 Figure 5  e8_learning_rate.png      accuracy vs TENT's learning rate, one line per corruption, Norm dashed
 Extra     e9_gradient_norm.png      size of every TENT update over the stream, one line per corruption
+Figure 2  raw_entropy_loss_sets.png no adaptation: mean entropy vs mean cross-entropy loss, one point per corruption
+                                    and severity, Spearman rank correlation per model (as Figure 2 of the TENT paper)
+Extra     raw_entropy_loss_<model>.png  no adaptation: every image's entropy vs loss, one panel per corruption and
+                                    severity
+Both entropy-loss figures need no-adaptation runs saved with the per-image loss: `<model>_raw_source` (all
+severities in one run), else `<model>_e12_source_s<N>` / `<model>_e2_source` made after the loss was recorded.
+
+`--stream-window N` sets the chunk of the stream (in images) for the accuracy/entropy figure; the default keeps
+`e6_stream.png`, any other value writes `e6_stream_w<N>.png` (e.g. 640 = 10 batches of 64, or 5000).
 
 Figure 3 (failure-case images) comes from analysis/qualitative.py. Every figure has a table version in
 ``outputs/summary.md`` (python analysis/summarize.py). Colors are fixed categorical slots in a fixed
@@ -17,6 +26,7 @@ order; each line also carries a distinct marker so color is never the only cue.
 from __future__ import annotations
 
 import argparse
+import math
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -34,6 +44,7 @@ from common import (  # noqa: E402
     load_metrics,
     load_predictions,
     mean,
+    spearman,
 )
 
 SURFACE, INK, INK_2, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e6e5e1"
@@ -174,8 +185,16 @@ def fig_stream(
                 top.set_ylabel(f"accuracy per {window} images (%)")
                 bottom.set_ylabel("mean entropy (nats)")
     axes[0][-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
-    fig.suptitle("Over the stream, batch 64 (dotted: uniform prediction)", x=0.01, ha="left", fontsize=10)
-    save(fig, out / "e6_stream.png")
+    noise = 100 * math.sqrt(0.25 / window)  # one std of a window's accuracy near 50%, from sampling alone
+    fig.suptitle(
+        f"Over the stream, batch 64, windows of {window} images (sampling noise about ±{noise:.1f} points; "
+        "dotted: uniform prediction)",
+        x=0.01,
+        ha="left",
+        fontsize=10,
+    )
+    name = "e6_stream.png" if window == DEFAULT_STREAM_WINDOW else f"e6_stream_w{window}.png"
+    save(fig, out / name)
 
 
 def fig_lr(rows: list[dict[str, Any]], models: list[str], out: Path) -> None:
@@ -273,6 +292,159 @@ def fig_bn(outputs: Path, models: list[str], out: Path) -> None:
     save(fig, out / "e7_bn_statistics.png")
 
 
+def raw_split(outputs: Path, model: str, corruption: str, severity: int) -> dict[str, Any] | None:
+    """No-adaptation predictions of one split that include the per-image loss: `<model>_raw_source` first,
+    then E12's or E2's source run if it was made after the loss was recorded."""
+    for run in (f"{model}_raw_source", f"{model}_e12_source_s{severity}", f"{model}_e2_source"):
+        data = load_predictions(outputs, run, corruption, severity)
+        if data is not None and "loss" in data:
+            return data
+    return None
+
+
+def fig_entropy_loss(
+    outputs: Path, models: list[str], out: Path, severities: tuple[int, ...] = (1, 2, 3, 4, 5), max_points: int = 1500
+) -> None:
+    """Raw data without TENT: one dot per image, entropy (x) against cross-entropy loss with the true label (y),
+    correct predictions as circles and wrong ones as crosses. One figure per model; one panel per corruption
+    (columns) and severity (rows). Panel statistics use every image; at most `max_points` dots are drawn."""
+    import numpy as np
+
+    rng = np.random.default_rng(0)
+    for model in models:
+        grid = {
+            (s, c): d for s in severities for c in CORRUPTIONS if (d := raw_split(outputs, model, c, s)) is not None
+        }
+        if not grid:
+            continue
+        rows_s = sorted({s for s, _ in grid})
+        cols_c = [c for c in CORRUPTIONS if any((s, c) in grid for s in rows_s)]
+        fig, axes = plt.subplots(
+            len(rows_s),
+            len(cols_c),
+            figsize=(3.0 * len(cols_c), 2.7 * len(rows_s)),
+            sharex=True,
+            sharey=True,
+            squeeze=False,
+        )
+        ymax = max(float(np.percentile(d["loss"], 99.5)) for d in grid.values())
+        for r, severity in enumerate(rows_s):
+            for k, corruption in enumerate(cols_c):
+                ax = axes[r][k]
+                data = grid.get((severity, corruption))
+                if data is None:
+                    ax.set_axis_off()
+                    continue
+                entropy, loss = data["entropy"], data["loss"]
+                right = data["preds"] == data["labels"]
+                inside = np.flatnonzero(loss <= ymax * 1.05)  # the loss axis is clipped; the stats text sits above it
+                shown = rng.choice(inside, size=min(max_points, len(inside)), replace=False)
+                for slot, mask, label, marker in ((0, right, "correct", "o"), (1, ~right, "wrong", "x")):
+                    pick = shown[mask[shown]]
+                    ax.scatter(
+                        entropy[pick],
+                        loss[pick],
+                        s=9,
+                        color=SERIES[slot],
+                        marker=marker,
+                        alpha=0.55,
+                        linewidths=0.9 if marker == "x" else 0,
+                        label=label,
+                        zorder=3,
+                    )
+                ax.axvline(math.log(1000), color=INK_2, lw=0.6, ls=":")  # uniform prediction
+                ax.text(
+                    0.03,
+                    0.97,
+                    f"entropy {entropy.mean():.2f} · loss {loss.mean():.2f} · acc {100 * right.mean():.1f}%",
+                    transform=ax.transAxes,
+                    va="top",
+                    fontsize=7.5,
+                    color=INK_2,
+                )
+                ax.set_title(f"{corruption}, severity {severity}", loc="left")
+                if k == 0:
+                    ax.set_ylabel("cross-entropy loss")
+                if r == len(rows_s) - 1:
+                    ax.set_xlabel("entropy (nats)")
+        axes[0][0].set_xlim(0, math.log(1000) + 0.2)
+        axes[0][0].set_ylim(0, ymax * 1.25)  # headroom for the statistics line
+        axes[0][-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8, markerscale=1.6)
+        fig.suptitle(f"{model}, no adaptation: entropy vs loss per image", x=0.01, ha="left", fontsize=10)
+        fig.text(
+            0.01,
+            -0.01,
+            f"One dot per image (at most {max_points} drawn per panel; the numbers use all images). "
+            "Loss axis clipped at the 99.5th percentile. Dotted line: ln 1000, a uniform prediction.",
+            fontsize=7.5,
+            color=INK_2,
+            ha="left",
+        )
+        save(fig, out / f"raw_entropy_loss_{model}.png")
+
+
+def fig_entropy_loss_sets(
+    outputs: Path, models: list[str], out: Path, severities: tuple[int, ...] = (1, 2, 3, 4, 5)
+) -> None:
+    """Figure 2 (as in the TENT paper): no adaptation, one point per corruption and severity at that split's
+    mean entropy (x, needs no labels) and mean cross-entropy loss (y, needs labels). One panel per model, with
+    the Spearman rank correlation over its points; a line joins each corruption's severities in order."""
+    found = []
+    for model in models:
+        points = {
+            (c, s): (float(d["entropy"].mean()), float(d["loss"].mean()))
+            for c in CORRUPTIONS
+            for s in severities
+            if (d := raw_split(outputs, model, c, s)) is not None
+        }
+        if points:
+            found.append((model, points))
+    if not found:
+        return
+    fig, axes = panels(len(found), width=4.2, height=3.6)
+    for ax, (model, points) in zip(axes, found):
+        for slot, corruption in enumerate(CORRUPTIONS):
+            mine = sorted((s, xy) for (c, s), xy in points.items() if c == corruption)
+            if not mine:
+                continue
+            xs = [xy[0] for _, xy in mine]
+            ys = [xy[1] for _, xy in mine]
+            ax.plot(xs, ys, color=SERIES[slot], lw=1.0, alpha=0.6, zorder=2)
+            ax.scatter(
+                xs,
+                ys,
+                s=[16 + 10 * s for s, _ in mine],
+                color=SERIES[slot],
+                marker=MARKERS[slot],
+                edgecolors=SURFACE,
+                linewidths=1.0,
+                label=corruption,
+                zorder=3,
+            )
+            for severity, (x, y) in mine:
+                ax.annotate(str(severity), (x, y), textcoords="offset points", xytext=(5, -3), fontsize=7, color=INK_2)
+        values = list(points.values())
+        rho = spearman([v[0] for v in values], [v[1] for v in values])
+        rho_text = f"ρ = {rho:.2f}" if math.isfinite(rho) else "ρ: too few points"
+        ax.set_title(f"{model}   {rho_text} (n = {len(values)})", loc="left")
+        ax.set_xlabel("mean entropy (nats)")
+        ax.set_ylabel("mean cross-entropy loss")
+    axes[-1].legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize=8)
+    fig.suptitle(
+        "No adaptation: entropy vs loss, one point per corruption and severity", x=0.01, ha="left", fontsize=10
+    )
+    fig.text(
+        0.01,
+        -0.07,
+        "Numbers next to points are severities (larger marker = stronger corruption). "
+        "ρ = Spearman rank correlation over all points in the panel.",
+        fontsize=7.5,
+        color=INK_2,
+        ha="left",
+    )
+    save(fig, out / "raw_entropy_loss_sets.png")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--outputs", type=Path, default=Path("outputs"))
@@ -280,6 +452,7 @@ def main() -> int:
     parser.add_argument(
         "--stream-window", type=int, default=DEFAULT_STREAM_WINDOW, help="images per E6 window (default: %(default)s)"
     )
+    parser.add_argument("--severities", default="1,2,3,4,5", help="severities in the entropy-loss figures")
     args = parser.parse_args()
     if args.stream_window < 1:
         parser.error("--stream-window must be positive")
@@ -289,6 +462,9 @@ def main() -> int:
     out = args.outputs / "figures"
     fig_batch(rows, models, out)
     fig_stream(args.outputs, rows, models, out, window=args.stream_window)
+    severities = tuple(int(s) for s in args.severities.split(",") if s.strip())
+    fig_entropy_loss_sets(args.outputs, models, out, severities)
+    fig_entropy_loss(args.outputs, models, out, severities)
     fig_bn(args.outputs, models, out)
     fig_lr(rows, models, out)
     fig_grad(args.outputs, rows, models, out)

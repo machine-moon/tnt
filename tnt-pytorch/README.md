@@ -107,6 +107,7 @@ Every config pins a timm checkpoint and uses seed 0, severity 5 and the 10,000-i
 
 | Config | Model | Normalization |
 |---|---|---|
+| `cfgs/resnet50_weather.yaml` | `resnet50.tv_in1k` (baseline) | BatchNorm |
 | `cfgs/levit_weather.yaml` | `levit_256.fb_dist_in1k` | BatchNorm (2 after pooling) |
 | `cfgs/vitb_weather.yaml` | `vit_base_patch16_224.orig_in21k_ft_in1k` | LayerNorm |
 | `cfgs/mobilenetv2_weather.yaml` | `mobilenetv2_100.ra_in1k` | BatchNorm |
@@ -172,6 +173,20 @@ uv run --no-sync --with matplotlib python analysis/plots.py --outputs outputs   
 uv run --no-sync python analysis/qualitative.py --corruption fog --severity 5 \
     --source-dir outputs/levit_e2_source --adapted-dir outputs/levit_e2_tent   # failure cases (Figure 3)
 ```
+
+Raw entropy vs loss without TENT (as Figure 2 of the TENT paper): one no-adaptation run per model at every
+severity saves each image's entropy and cross-entropy loss (`loss` in the predictions files; it uses the
+labels, for analysis only). `plots.py` then writes `raw_entropy_loss_sets.png` (one point per corruption and
+severity, with Spearman's rank correlation) and `raw_entropy_loss_<model>.png` (every image):
+
+```bash
+uv run --no-sync python -m tnt_pytorch.experiments run --config cfgs/levit_weather.yaml \
+    --name levit_raw_source --set adapt.method=source --set 'data.severities=[1,2,3,4,5]'
+uv run --no-sync --with matplotlib python analysis/plots.py --models levit --stream-window 5000
+```
+
+`--stream-window N` sets the window of the accuracy/entropy stream figure; a non-default value writes
+`e6_stream_w<N>.png` next to `e6_stream.png`.
 
 ## Reproducibility
 

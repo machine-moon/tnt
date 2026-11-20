@@ -658,12 +658,17 @@ Over the stream (first to last 500-image window): TENT fog 50.6% to 26.0% with e
 entropy it minimizes); TENT snow 42.2% to 42.4% while entropy falls 3.24 to 2.24 (Norm snow reaches 48.2%); TENT frost
 43.6% to 55.2% (Norm 50.6%); TENT brightness 71.8% to 76.8% (Norm 75.8%).
 
+**Caution:** each window is 500 images, so one window's accuracy is uncertain by about 2 points and the difference of two
+windows by about 3. Window numbers are reliable only for large gaps (fog, and ResNet-50's snow, frost and fog); for small
+differences use the full-stream accuracies. Norm has no memory, so its first-to-last change shows image difficulty, not
+adaptation: only the TENT-minus-Norm gap reflects adaptation. A 5,000-image binning would be more reliable.
+
 **Measured:** a five times longer stream does not rescue LeViT: fog stays at 24.4% and the mean is 7.2 points below
-Norm (6.8 at 10,000 images). TENT ends ahead of Norm on frost and brightness, behind on snow and fog. ResNet-50's gain
+Norm (6.8 at 10,000 images). Over the full stream TENT is +2.0 over Norm on frost, +0.3 on brightness (within noise), -1.0 on snow and -29.9 on fog. ResNet-50's gain
 over Norm doubled with the longer stream (+4.2 to +8.2); LeViT's did not.
 
-**Interpretation:** the 10,000-image numbers do not hide a TENT advantage on LeViT. On snow, TENT gets more confident
-without getting more accurate, which is the risk of an entropy objective.
+**Interpretation:** the 10,000-image numbers do not hide a TENT advantage on LeViT. On snow, TENT's entropy falls (3.24 to 2.24) while its
+accuracy is not above Norm's (43.4% against 44.4% over the full stream), which is the risk of an entropy objective.
 
 #### Still open
 - Why LeViT's early-layer fog gradient is so large (about 12,800, against about 6 on ResNet-50). Where and how big are
@@ -841,6 +846,125 @@ snow and frost, and the other models' TENT-vs-Norm gaps, could grow with a longe
 - ConvNeXt-Tiny and ViT-B (teammates).
 
 ---
+
+## Norm and TENT: sources and implementation check (2026-11-13, Ashwin)
+
+What our "Norm" is and where it comes from. Read through a text-extraction tool (abstracts and method sections, plus the
+authors' code on GitHub); **check quotes against the PDFs before citing**.
+
+| Source | What it does | Relation to our Norm |
+|---|---|---|
+| AdaBN, Li et al. 2016 (arXiv 1603.04779) | Replaces each BatchNorm layer's source statistics with the target domain's, computed once over the target data and then fixed; parameter-free | Origin of the idea; statistics are fixed per domain, ours are per batch |
+| Schneider et al., NeurIPS 2020 (arXiv 2006.16971) | Per test batch, mixes training statistics (as a prior, pseudo sample size N) with the batch's; N = 0 uses the batch only ("training mode for all BN layers"); no gradient updates; works with few samples | Our Norm = their method with N = 0 |
+| Nado et al. 2020 (arXiv 2006.10963) | Prediction-time batch normalization: statistics recomputed for each test batch, no gradient updates, no mixing; studied down to about 100 images per batch | Our Norm. Our batch 1 to 16 results (E3) go below what they studied |
+| Wang et al., ICLR 2021 (TENT, arXiv 2006.10726) | TENT = test-batch statistics ("the statistics are estimated from the data") plus entropy-minimizing updates of scale and shift (gamma, beta); the "BN" baseline in its tables cites Schneider and Nado | Norm is TENT's first half and its BN baseline |
+
+**Comparison with the authors' code** (github.com/DequanWang/tent: `norm.py`, `tent.py`, read directly):
+- Same: Norm sets every BatchNorm layer to training mode (batch statistics in the forward pass) with eps 1e-5 and momentum 0.1, and
+  leaves running buffers on by default (they update but do not affect the output in training mode). TENT removes the running
+  buffers (`track_running_stats = False`, running mean and variance `None`), trains only scale and shift, returns the prediction
+  from before `optimizer.step()`, and defaults to `steps=1`, `episodic=False`. Ours matches on each point.
+- Different: (1) their code handles only `nn.BatchNorm2d`; ours handles every normalization type, which LeViT (60 BatchNorm1d, 4
+  BatchNorm2d) and the LayerNorm models need. Their code on LeViT would adapt only the 4 BatchNorm2d stem layers. We follow the
+  paper's description of adapting all normalization layers. (2) their TENT calls `model.train()` on the whole model; ours puts
+  only the normalization layers in training mode. (3) their Norm has `reset_stats` and `no_stats` options (default off); ours does not.
+  (4) the repo gives no ImageNet-C settings ("coming soon"), so SGD, momentum 0.9, lr 0.00025 at batch 64 come from the paper.
+- The paper's text says the statistics "are updated by moving averages on the test data". We read this as describing PyTorch's
+  running buffers, which do not change the predictions in training mode (our inference, not stated in the paper).
+
+**Checked on our code** (small model): Norm's output equals normalizing with the batch's own mean and variance by hand; its running
+mean changes between calls but the output does not; TENT's output matches too and has no running buffers. The batch-1 head fix
+and the stage swap (`bn_stats.py`) keep chosen layers on training statistics in evaluation mode; this is used only there.
+
+## E13: seed repeats (2026-11-13, Ashwin)
+
+E2 (batch 64, 10,000 images per corruption) with seeds 0, 1 and 2. A seed changes which 10,000 images are drawn and how they are grouped
+into batches. Mean accuracy over the four weather corruptions; std over the three seeds in accuracy points (whether sample or
+population std is not stated by `summarize.py`; with three seeds the std itself is uncertain). Run on the VM; seeds 1 and 2 are `*_e13_*` runs.
+
+| model | method | seeds | mean accuracy | std |
+|---|---|---|---|---|
+| ResNet-50 | No adaptation | 3 | 30.8% | 0.32 |
+| ResNet-50 | Norm | 3 | 45.3% | 0.13 |
+| ResNet-50 | TENT | 3 | 49.6% | 0.19 |
+| LeViT-256 | No adaptation | 3 | 50.1% | 0.16 |
+| LeViT-256 | Norm | 3 | 54.5% | 0.04 |
+| LeViT-256 | TENT | 3 | 42.4% | 6.90 |
+
+**Measured**
+- ResNet-50 and Norm barely move with the seed (std 0.04 to 0.32). TENT's gain over Norm on ResNet-50 (+4.3) is more than 20 times the std.
+- LeViT's TENT mean over the three seeds is 42.4%, against 47.7% for seed 0 alone, and its std is 6.9 points: the failure's size depends on which
+  images and batches are drawn. The other two seeds average about 39.8% (derived from the mean and seed 0), well below no adaptation (50.1%) and Norm (54.5%).
+- LeViT's no-adaptation and Norm results are stable (std 0.16 and 0.04), so Norm's +4.4 over no adaptation holds across seeds.
+
+**Interpretation:** the direction of the LeViT result (TENT worse than Norm and than no adaptation) holds, and its size does not: the report
+uses seed 0 (47.7%, fog 26.7%; see the decision below) and states in one sentence that the three-seed mean is 42.4% ± 6.9, so seed 0 is the mild case. A wide spread is what a step-size instability
+would produce, since a runaway update depends on which images arrive first (our reading, not tested).
+
+**Not covered:** the table gives one mean per method, not per corruption, so it does not show whether LeViT's small gains on snow (+0.8) and
+frost (+0.2) over Norm survive a seed change, and the stable-learning-rate runs (E8, 1e-6 and lower) were not repeated.
+Per-seed, per-corruption numbers are in the seed 1 and 2 run folders.
+
+## Decisions and report plan (2026-11-14, updated 2026-11-15, Ashwin)
+
+**Decisions**
+- **Single seed.** All report tables and figures use seed 0, for simplicity. E13 appears once, as a sentence in the limitations: ResNet-50 and Norm vary by under 0.35
+  points, LeViT's TENT averages 42.4% ± 6.9 over three seeds, so seed 0's 47.7% is on the mild side. "TENT below Norm on all three seeds" is inferred from the mean
+  and std; check the per-seed numbers in the seed 1 and 2 run folders before writing it.
+- **Online TENT only.** No held-out protocol; TENT adapts online as published.
+- **Root cause not pursued.** The course guidelines ask why we think the method fails, not a proven root cause; the open question (why LeViT's first fog gradient is about 12,800)
+  is stated as a limitation. Untested candidates: BatchNorm inside LeViT's attention blocks; an interaction between fog's low contrast and the architecture.
+- **Report text leaves out the layer-level follow-ups (F1-F3)** (2026-11-15): they made the explanation harder to follow. They stay in this file and the experiment list.
+- **Experiments dropped from the plan** (2026-11-15): E10 (its one result, head fix turns LeViT fog 26.7% into 1.3% at batch 64, can be one sentence), E11 and option A
+  on LeViT and ResNet-50 (they apply to LayerNorm models; the ViT-B teammate ran E11, see below). **E12 is kept** (accuracy per severity; not run yet).
+- **Raw entropy/loss figure added** (2026-11-15): no adaptation at severities 1-5, as Figure 2 of the TENT paper (section below).
+
+**Our answer for LeViT (what the report claims)**
+1. TENT matches Norm on snow, frost and brightness and fails on fog (26.7% against Norm 54.8%, no adaptation 48.3%); over the stream fog accuracy falls from 50.6% to 22.6% as entropy rises.
+2. The cause is TENT's updates, not the batch statistics (Norm is fine), and not a bad starting point: before adaptation entropy tracks loss on fog as on the other corruptions.
+3. It is a step-size instability: stable at lr 1e-6 or lower, fails from 1e-5; the published rate is about 250 times 1e-6, the largest rate we tested that stayed stable; the first fog gradient is about 12,800.
+4. (Not in the report text.) The damage comes from updating the early and middle layers (stem, first stage, second stage); updating only the last stage or heads stays at Norm's level. No single layer is the cause.
+5. ResNet-50 has the same fog shift with a normal gradient (about 6), so the shift alone does not explain it.
+6. At the stable rates TENT only ties Norm; no rate beats it on the mean; Norm costs about 7% extra time against 2.8 times for TENT, so Norm is the better choice on LeViT.
+
+**Claim strength under one seed.** Large margins, safe as stated: ResNet-50 gain (+4.2, +8.2 at 50,000), Norm +4.4 on LeViT, TENT below Norm on LeViT, longer stream does not rescue, step-size
+instability, the 12,800 gradient, small-batch collapse. Wording care: say "no better than Norm" at stable rates (a 0.1-point gap on the mean, 0.4 on fog); do not present LeViT's +0.8 (snow)
+and +0.2 (frost) over Norm as gains; say the failure is "consistent with" the large gradient, not "caused by" it; for ResNet-50 claim only that its updates stay well behaved, not why TENT adds accuracy.
+Not claimed: why the gradient is so large; the batch-1 explanation (hypothesis). Not yet verified: the paper-table column mapping and the Norm citations.
+
+**Against the course rubric (Sections 3 to 6)**
+- Metrics are sufficient: accuracy (primary), macro precision/recall/F1 (low value at about 10 images per class), collapse, entropy, confidence, cost, raw entropy/loss.
+- **Gap: representative successes and failures.** Section 4 asks for them; the images (E6's third output, `analysis/qualitative.py`) are not produced yet. Include images TENT fixed as well as ones it broke (ResNet-50 fog beside LeViT fog).
+- ConvNeXt-Tiny is not run. ViT-B is run by a teammate (below).
+- Report: 4 to 6 pages excluding references; sections 1 to 6 as in the guidelines; README for the code.
+
+## ViT-B/16 (teammate, 2026-11-14): pointer
+
+Full results and protocol: `docs/results/vitb_weather_mps.md`. Model `vit_base_patch16_224.orig_in21k_ft_in1k` (LayerNorm only, so no adaptation is also the Norm baseline);
+TENT adapts 38,400 parameters (0.044%).
+
+- E2 (batch 64, 10,000 images, seed 0): no adaptation 46.9% → TENT 54.2% (+7.3). **TENT helps on every corruption, fog most** (37.6% → 50.4%, +12.8), the opposite of LeViT.
+- E9: fog's gradient is the same size as snow's and frost's (mean about 6), unlike LeViT's 12,800.
+- E8: 2.5e-4 gives the best mean; at 1e-3 snow and frost collapse (most common class 56.5% and 34.0% of predictions) while fog keeps improving.
+- E3: mean accuracy within 0.3 points from batch 1 to 64 (with learning rate scaled by batch/64), since LayerNorm needs no batch statistics.
+- E11: freezing the final LayerNorm changes mean accuracy by at most 0.2 points.
+
+**Caveats before comparing with LeViT and ResNet-50:** run on an Apple M5 (MPS, BF16 autocast), not the RTX GPU, so E4 times are not comparable. The images come from a
+Hugging Face mirror of ImageNet-C, but they are the same images in the same order as ours: `vitb_raw_source` on the VM's copy matches the teammate's E2 no-adaptation accuracy within 0.02 points per corruption (2026-11-16). All three configs scale the learning
+rate by batch/64 (`experiment.lr_scale_batch: true`), so the E3 sweeps use the same rule.
+
+## Raw entropy and loss without TENT, severities 1-5 (2026-11-15, ViT-B added 2026-11-16, Ashwin)
+
+No adaptation on ResNet-50 and LeViT-256, all four weather corruptions at severities 1-5, 10,000 images per split (seed 0, same images as E2). Runs `levit_raw_source` and `resnet50_raw_source`, which save each image's loss (new field). Full tables and figures: `docs/results/raw_entropy_loss_2026-11-15.md`.
+
+**Measured**
+- Severity 5 reproduces E2's no-adaptation accuracy exactly (LeViT 50.1%, ResNet-50 31.1%), so saving the loss changed nothing else.
+- Mean entropy tracks mean loss almost perfectly across the 20 corruption-severity splits: Spearman rho 1.00 (ResNet-50) and 0.99 (LeViT), as in Figure 2 of the TENT paper.
+- LeViT's fog splits lie on the same trend as the other corruptions. Without adaptation fog is not LeViT's hardest corruption (48.3% at severity 5, against 40.5% snow and 40.2% frost).
+- Per image, wrong predictions occur at every entropy, including confidently wrong ones; fog does not look different from snow or frost.
+- ViT-B (`vitb_raw_source`, 2026-11-16): rho 1.00. Severity 5 matches the teammate's ViT-B E2 within 0.02 points per corruption, so both ImageNet-C copies give the same images in the same order. Fog at severity 5 is ViT-B's hardest split (37.6%), yet TENT helps it most there (+12.8); on LeViT fog is a middling split and TENT breaks it. Difficulty before adaptation does not predict the failure.
+
+**Interpretation:** before adaptation, entropy is a sensible stand-in for loss on LeViT fog, and fog is not especially hard. The fog failure arises during the updates (E8 step size, E9 gradient size), not from a bad signal at the start. Our rho is not comparable in size with the paper's 0.61 (4 corruptions here, 15 there; severities within a corruption rise together).
 
 ## Engineering notes found along the way
 
