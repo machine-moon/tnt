@@ -4,7 +4,6 @@ from importlib.metadata import PackageNotFoundError, version
 
 from tnt_pytorch.device import device_info, resolve_device
 from tnt_pytorch.models import ModelConfig, ModelSpec, TinyCNN, build_model, load_checkpoint
-from tnt_pytorch.norm import Norm
 from tnt_pytorch.tent import (
     NORM_TYPES,
     NoAdaptableNormalizationError,
@@ -27,7 +26,6 @@ __all__ = [
     "ModelConfig",
     "ModelSpec",
     "NoAdaptableNormalizationError",
-    "Norm",
     "Tent",
     "TinyCNN",
     "build_model",

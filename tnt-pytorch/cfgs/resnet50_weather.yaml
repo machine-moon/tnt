@@ -1,37 +1,40 @@
-# resnet50: ResNet-50, the baseline: the BatchNorm CNN TENT was designed on (no BatchNorm after pooling, so the head fix never applies, even at batch 1).
-# Shared setup for "How TENT behaves on newer architectures" (TENT as published). Override anything with --set.
+# resnet50: ResNet-50, the model in the TENT paper (BatchNorm CNN).
+# COMP 4102 TENT experiment plan: without TENT and with TENT, seeds 46/67/1101, fog/brightness/snow/frost,
+# severities 1-5, batch 64, lr 0.00025. Run from tnt-pytorch/:
+#   python -m tnt_pytorch.experiments run --config cfgs/resnet50_weather.yaml
+# Override anything with --set key=value (e.g. --set data.root=D:/datasets --set runtime.device=cuda:1).
 data:
-  root: data
-  corruptions: [snow, frost, fog, brightness]
-  severities: [5]
-  num_examples: 10000       # test subset: the first 10,000 images of the seeded order (divisible by 1, 2, 4, 16)
-  skip_examples: 0          # images to skip before the subset (0 = the test subset)
-  order: shuffle            # seeded permutation (runtime.seed); 'sequential' is class-sorted on ImageNet-C
-  batch_size: 64
+  root: data                # folder that contains ImageNet-C/<corruption>/<severity>/...
+  corruptions: [fog, brightness, snow, frost]
+  severities: [1, 2, 3, 4, 5]
+  num_examples: null        # null = every image of the split (50,000); set a number for a quicker subset
+  skip_examples: 0
+  order: shuffle            # stream order is a permutation drawn from the run's seed (ImageNet-C on disk is class-sorted)
+  batch_size: 64            # TENT paper, ImageNet
   num_workers: 4
-  drop_last: false          # keep every image at every batch size (the last batch of 64 has 16 images)
+  drop_last: false          # keep every image (50,000 = 781 x 64 + 16)
 model:
   source: timm
-  name: resnet50.tv_in1k   # original torchvision ImageNet-1k weights (V1, 76.1% top-1), pinned so every teammate loads identical weights; not tv2_in1k
+  name: resnet50.tv_in1k   # original torchvision ImageNet-1k weights (V1, 76.1% top-1), pinned so every teammate loads identical weights
   pretrained: true
   num_classes: 1000
 adapt:
-  method: tent              # source | norm | tent
+  method: tent              # overridden per run: source (without-tnt) / tent (with-tnt)
   steps: 1
   episodic: false
   optimizer: sgd
-  lr: 0.00025               # at batch 64; experiment.lr_scale_batch scales it by batch/64
+  lr: 0.00025               # TENT paper, ImageNet (batch 64)
   momentum: 0.9
   weight_decay: 0.0
-  epochs: 1
 runtime:
   device: auto
-  seed: 0                   # keep 0 everywhere (other seeds only for experiment 13): fixes the image order
+  seed: 0                   # only used to build the model; every run uses its own seed from experiment.seeds
   deterministic: true
   amp: false
-  output_dir: outputs
+  output_dir: ../ashwin-experiments   # results go to <output_dir>/resnet50/without-tnt|with-tnt/seed-*/...
+  overwrite: false
 experiment:
-  freeze_pooled_bn: false   # TENT as published; the head fix (true) is only used where TENT cannot run (LeViT, batch 1)
-  lr_scale_batch: true
-  track_norm: null
-  warmup_batches: 10
+  key: resnet50
+  methods: [without-tnt, with-tnt]
+  seeds: [46, 67, 1101]
+  save_best: true           # with-tnt runs save the adapted model to best.pt

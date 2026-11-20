@@ -15,7 +15,7 @@ from tnt_pytorch.models import ModelConfig
 
 IMAGENET_C_WEATHER = ("snow", "frost", "fog", "brightness")
 Order = Literal["sequential", "shuffle"]
-AdaptationMethod = Literal["source", "norm", "tent"]
+AdaptationMethod = Literal["source", "tent"]  # source = without TENT, tent = with TENT
 OptimizerName = Literal["adam", "sgd"]
 
 
@@ -61,7 +61,7 @@ class DataConfig:
 
 @dataclass
 class AdaptConfig:
-    """Tent and test-time normalization hyperparameters."""
+    """Tent hyperparameters (defaults: the TENT paper's ImageNet setup)."""
 
     method: AdaptationMethod = "tent"
     steps: int = 1
@@ -72,15 +72,12 @@ class AdaptConfig:
     beta2: float = 0.999
     momentum: float = 0.9
     weight_decay: float = 0.0
-    epochs: int = 1
-    bn_eps: float = 1e-5
-    bn_momentum: float = 0.1
 
     def validate(self) -> None:
-        if self.method not in ("source", "norm", "tent"):
-            raise ValueError("method must be source, norm, or tent")
-        if self.steps < 1 or self.epochs < 1:
-            raise ValueError("steps and epochs must be positive")
+        if self.method not in ("source", "tent"):
+            raise ValueError("method must be source (without TENT) or tent (with TENT)")
+        if self.steps < 1:
+            raise ValueError("steps must be positive")
         if self.lr <= 0 or self.weight_decay < 0:
             raise ValueError("lr must be positive and weight_decay non-negative")
         if self.optimizer not in ("adam", "sgd"):

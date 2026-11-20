@@ -236,8 +236,7 @@ def forward_and_adapt(
 ) -> Any:
     """Forward, minimize batch entropy, update, and return the pre-update output.
 
-    ``on_phase(name)`` is called at "begin" and after "forward", "loss", "backward" and "step";
-    ``measure.PhaseTimer`` uses it for timing.
+    ``on_phase(name)``, if given, is called at "begin" and after "forward", "loss", "backward" and "step".
     """
     if on_phase is not None:
         on_phase("begin")

@@ -1,470 +1,303 @@
-"""Experiment runner for "How TENT behaves on newer architectures" (TENT as published, no modifications).
+"""Experiment grid from the COMP 4102 TENT experiment plan.
 
-One config in, results out. Three commands:
+Every model runs without TENT (the pretrained model, never updated) and with TENT, for every seed,
+weather corruption and severity. Each (method, seed, corruption, severity) is one run, and every run
+starts from the pretrained weights. A run writes one ``trace.csv`` (one row per batch) and, with TENT,
+``best.pt`` (the model after adapting to that run's whole stream):
 
-    # accuracy run (experiments 1-3, 6, 8-13): metrics.csv, results.json, per-image predictions
-    python -m tnt_pytorch.experiments run --config cfgs/levit_weather.yaml \\
-        --set adapt.method=tent --set data.batch_size=4 --name levit_e3_tent_bs4
-    # cost profile (experiment 4): plain inference vs adaptation, phase split, memory split
-    python -m tnt_pytorch.experiments profile --config cfgs/levit_weather.yaml \\
-        --set data.batch_size=1 --name levit_e4_tent_bs1
-    # per-layer BatchNorm statistics (experiment 7): forward passes only
-    python -m tnt_pytorch.experiments bnstats --config cfgs/levit_weather.yaml --name levit_e7
+    <runtime.output_dir>/<experiment.key>/
+        config.yaml            the resolved config of the grid
+        adapted_params.json    parameters TENT updates: count and % of the model (table T1)
+        without-tnt/seed-46/fog/severity-1/trace.csv
+        with-tnt/seed-46/fog/severity-1/trace.csv
+        with-tnt/seed-46/fog/severity-1/best.pt
+        ...
 
-``scripts/plan.py`` prints every command of the plan. The YAML is the normal ``Config`` plus an
-optional top-level ``experiment:`` block (``ExperimentConfig``). ``--set a.b=value`` overrides any key;
-values are parsed as YAML, except that numbers in exponent form (``1e-5``) are always numbers.
+``trace.csv`` columns: ``step`` (images processed before the batch), ``acc`` (batch accuracy, %),
+``entropy`` (mean Shannon entropy of the batch's softmax), ``loss`` (mean cross-entropy against the
+labels, logged only and never used to update), ``time`` (UNIX time when the batch, including the TENT
+update, finished).
 
-Methods (``adapt.method``): ``source`` (no adaptation), ``norm`` (BatchNorm statistics from the test
-batch, no gradient step: TENT's first half) and ``tent``. The ``experiment`` block holds setup and
-logging options only (head fix, which layers are adapted, probes, gradient logging); none of them change
-TENT's loss, statistics or update rule for the layers it adapts.
+    python -m tnt_pytorch.experiments run --config cfgs/levit_weather.yaml
+    python -m tnt_pytorch.experiments run --config cfgs/resnet50_weather.yaml --seeds 46 --corruptions fog
+    python -m tnt_pytorch.experiments params --config cfgs/levit_weather.yaml
+
+A run whose ``trace.csv`` already exists is skipped, so an interrupted grid resumes where it stopped
+(``--overwrite`` reruns it). The trace is written to ``trace.csv.partial`` while the run is going and
+renamed when it finishes, so a half-written trace is never mistaken for a finished one.
 """
 
 from __future__ import annotations
 
 import argparse
-import copy
 import csv
+import dataclasses
 import json
-import math
+import os
 import re
-import statistics
 import time
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
-import numpy as np
 import torch
 import yaml
+from torch import nn
 
-from tnt_pytorch.bn_stats import BatchNormPlan, plan_batchnorm
 from tnt_pytorch.config import Config, config_from_dict, dump_yaml
-from tnt_pytorch.device import (
-    autocast,
-    configure_determinism,
-    device_info,
-    move_model,
-    resolve_device,
-    seed_everything,
-    sync,
-)
-from tnt_pytorch.device.memory import allocated_memory_mb, peak_memory_mb, reset_peak_memory
-from tnt_pytorch.evaluate import run_schedule, setup_adaptation, split_dataset, split_loader
-from tnt_pytorch.measure import (
-    GradientLog,
-    PhaseTimer,
-    StreamRecorder,
-    norm_scale_probe,
-    optimizer_state_mb,
-    tensors_mb,
+from tnt_pytorch.device import configure_determinism, move_model, resolve_device, seed_everything
+from tnt_pytorch.evaluate import evaluate as evaluate_stream
+from tnt_pytorch.evaluate import (
+    reset,
+    resolve_preprocessing,
+    setup_adaptation,
+    split_dataset,
+    split_loader,
 )
 from tnt_pytorch.models import ModelSpec, build_model
-from tnt_pytorch.tent import extract_logits
-from tnt_pytorch.tent_variants import select_params
+from tnt_pytorch.tent import NORM_TYPES, configure_model, parameter_summary, softmax_entropy
 
-METRIC_FIELDS = (
-    "run",
-    "model",
-    "method",
-    "variant",
-    "freeze_pooled_bn",
-    "batch_size",
-    "lr",
-    "seed",
-    "corruption",
-    "severity",
-    "examples",
-    "skip_examples",
-    "error",
-    "accuracy",
-    "entropy",
-    "collapse_rate",
-    "mean_confidence",
-    "track_norm",
-    "probe_first",
-    "probe_last",
-    "grad_norm_first",
-    "grad_norm_mean",
-    "grad_norm_max",
-    "update_norm_mean",
-    "batches",
-    "mean_batch_ms",
-    "median_batch_ms",
-    "images_per_s",
-    "peak_memory_mb",
-    "baseline_memory_mb",
-    "trainable_params",
-    "manifest",
-)
+METHOD_DIRS = {"source": "without-tnt", "tent": "with-tnt"}
+METHOD_ALIASES = {"source": "source", "without-tnt": "source", "tent": "tent", "with-tnt": "tent"}
+TRACE_FIELDS = ("step", "acc", "entropy", "loss", "time")
+DEFAULT_SEEDS = (46, 67, 1101)
 
 
 @dataclass
 class ExperimentConfig:
-    """Options on top of ``Config`` for the plan's experiments."""
+    """The grid on top of ``Config``: which model folder, methods and seeds."""
 
-    name: str | None = None
-    # Head fix (off by default, so runs are TENT as published): BatchNorm layers that see one value per
-    # image (BatchNorm after pooling, LeViT's two heads) keep their training statistics and are not
-    # trained. Only needed where TENT cannot run without it: LeViT at batch 1 (PyTorch raises an error).
-    # Experiment 10 turns it on at larger batches to measure what it changes.
-    freeze_pooled_bn: bool = False
-    # Diagnostic ablations (experiment 11, optional "which layers matter" runs): train only normalization
-    # layers under these module-name prefixes (None = all), and never those under frozen_prefixes.
-    trainable_prefixes: tuple[str, ...] | None = None
-    frozen_prefixes: tuple[str, ...] = ()
-    # Optional stage swap: BatchNorm layers under these prefixes keep training statistics (run with
-    # adapt.method=norm, one stage at a time).
-    bn_source_prefixes: tuple[str, ...] = ()
-    # Confidence-shortcut log: record the mean |scale| of this normalization layer after every batch
-    # (e.g. ConvNeXt's "head.norm" or ViT's "norm", the LayerNorm right before the classifier).
-    track_norm: str | None = None
-    # Experiment 9: log the gradient norm and the parameter change of every TENT update.
-    log_gradients: bool = False
-    # Scale lr by batch_size / reference_batch_size (used by the batch-size sweep).
-    lr_scale_batch: bool = False
-    reference_batch_size: int = 64
-    save_predictions: bool = True
-    warmup_batches: int = 10
-    # ``profile`` command: timed batches after the warm-up.
-    profile_batches: int = 50
+    key: str | None = None  # model folder under runtime.output_dir, e.g. "levit"; default: config file stem
+    methods: tuple[str, ...] = ("source", "tent")
+    seeds: tuple[int, ...] = DEFAULT_SEEDS
+    save_best: bool = True  # with TENT: save the adapted model of every run to best.pt
 
     def validate(self) -> None:
-        if self.trainable_prefixes is not None and len(self.trainable_prefixes) == 0:
-            raise ValueError("trainable_prefixes must be non-empty or None")
-        if self.reference_batch_size < 1 or self.warmup_batches < 0:
-            raise ValueError("reference_batch_size must be positive and warmup_batches non-negative")
-        if self.profile_batches < 1:
-            raise ValueError("profile_batches must be positive")
+        if not self.methods or any(method not in ("source", "tent") for method in self.methods):
+            raise ValueError("experiment.methods must be source (without TENT) and/or tent (with TENT)")
+        if not self.seeds or any(seed < 0 for seed in self.seeds):
+            raise ValueError("experiment.seeds must be non-negative integers")
 
 
-def variant_label(config: Config, exp: ExperimentConfig) -> str:
-    """Short description of the setting, e.g. ``full``, ``frozen:norm``, ``norm+src:stages.2``."""
-    parts = []
-    if config.adapt.method in ("norm", "tent"):
-        if exp.bn_source_prefixes:
-            parts.append("src:" + "+".join(exp.bn_source_prefixes))
-        if exp.freeze_pooled_bn:
-            parts.append("headfix")
-    if config.adapt.method != "tent":
-        return "+".join([config.adapt.method, *parts])
-    if exp.trainable_prefixes:
-        parts.append("only:" + "+".join(exp.trainable_prefixes))
-    if exp.frozen_prefixes:
-        parts.append("frozen:" + "+".join(exp.frozen_prefixes))
-    return "+".join(parts) if parts else "full"
+@dataclass(frozen=True)
+class RunKey:
+    """One leaf of the grid."""
+
+    method: str
+    seed: int
+    corruption: str
+    severity: int
+
+    def directory(self, root: Path) -> Path:
+        return root / METHOD_DIRS[self.method] / f"seed-{self.seed}" / self.corruption / f"severity-{self.severity}"
 
 
-def scaled_lr(config: Config, exp: ExperimentConfig) -> float:
-    """``adapt.lr``, scaled by batch_size / reference_batch_size when ``lr_scale_batch`` is set."""
-    scale = config.data.batch_size / exp.reference_batch_size if exp.lr_scale_batch else 1.0
-    return config.adapt.lr * scale
+@dataclass
+class TraceWriter:
+    """``evaluate`` observer that appends one ``trace.csv`` row after every batch."""
+
+    path: Path
+    step: int = 0
+    rows: int = 0
+    _handle: TextIO | None = field(default=None, repr=False)
+    _writer: Any = field(default=None, repr=False)
+
+    @property
+    def partial(self) -> Path:
+        return self.path.with_name(self.path.name + ".partial")
+
+    def begin(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.step = 0
+        self.rows = 0
+        self._handle = self.partial.open("w", newline="", encoding="utf-8")
+        self._writer = csv.writer(self._handle)
+        self._writer.writerow(TRACE_FIELDS)
+
+    def batch(self, inputs: torch.Tensor, targets: torch.Tensor, logits: torch.Tensor, seconds: float) -> None:
+        if self._handle is None:
+            raise RuntimeError("TraceWriter.begin() was not called")
+        finished = time.time()  # evaluate() synchronized the device after the step, so this batch is done
+        logits = logits.float()
+        size = int(targets.numel())
+        acc = 100.0 * float((logits.argmax(dim=1) == targets).float().mean().item())
+        entropy = float(softmax_entropy(logits, dim=1).mean().item())
+        loss = float(torch.nn.functional.cross_entropy(logits, targets).item())
+        self._writer.writerow((self.step, f"{acc:.4f}", f"{entropy:.6f}", f"{loss:.6f}", f"{finished:.6f}"))
+        self._handle.flush()
+        self.step += size
+        self.rows += 1
+
+    def end(self) -> None:
+        if self._handle is not None:
+            self._handle.close()
+            self._handle = None
+
+    def finish(self) -> None:
+        """Mark the run as complete: ``trace.csv.partial`` -> ``trace.csv``."""
+        os.replace(self.partial, self.path)
 
 
-def batchnorm_plan(
-    model: torch.nn.Module, spec: ModelSpec, config: Config, exp: ExperimentConfig
-) -> BatchNormPlan | None:
-    """The BatchNorm statistics plan for norm/tent, built on the still-pretrained model (None for source)."""
-    if config.adapt.method not in ("norm", "tent"):
-        return None
-    side = spec.crop_size or spec.input_size or 224
-    return plan_batchnorm(
-        model,
-        freeze_pooled=exp.freeze_pooled_bn,
-        source_prefixes=exp.bn_source_prefixes,
-        input_shape=(3, side, side),
-    )
+def model_key(config_path: str | Path | None, exp: ExperimentConfig) -> str:
+    if exp.key:
+        return exp.key
+    if config_path is None:
+        raise ValueError("experiment.key is required when no config file is given")
+    return Path(config_path).stem.removesuffix("_weather")
 
 
-def build_runner(
-    model: torch.nn.Module,
+def grid(config: Config, exp: ExperimentConfig) -> list[RunKey]:
+    """Every run of the grid, in execution order (method, seed, corruption, severity)."""
+    return [
+        RunKey(method, seed, corruption, severity)
+        for method in exp.methods
+        for seed in exp.seeds
+        for corruption in config.data.corruptions
+        for severity in config.data.severities
+    ]
+
+
+def is_done(run_dir: Path, method: str, exp: ExperimentConfig) -> bool:
+    if not (run_dir / "trace.csv").is_file():
+        return False
+    return method != "tent" or not exp.save_best or (run_dir / "best.pt").is_file()
+
+
+def adapted_params(model: nn.Module, name: str) -> dict[str, Any]:
+    """Table T1: the parameters TENT updates (every normalization layer's scale and shift)."""
+    summary = parameter_summary(model)
+    by_type: dict[str, int] = {}
+    for module in model.modules():
+        if isinstance(module, NORM_TYPES):
+            by_type[type(module).__name__] = by_type.get(type(module).__name__, 0) + 1
+    return {
+        "model": name,
+        "adapted_parameters": summary["adaptable_parameters"],
+        "total_parameters": summary["total_parameters"],
+        "percent_of_total": 100.0 * summary["fraction"],
+        "norm_layers": len(summary["norm_modules"]),
+        "norm_layers_by_type": by_type,
+        "parameter_tensors": summary["parameters"],
+    }
+
+
+def with_seed(config: Config, seed: int) -> Config:
+    return dataclasses.replace(config, runtime=dataclasses.replace(config.runtime, seed=seed))
+
+
+def with_method(config: Config, method: str) -> Config:
+    return dataclasses.replace(config, adapt=dataclasses.replace(config.adapt, method=method))  # type: ignore[arg-type]
+
+
+def write_metadata(root: Path, config: Config, exp: ExperimentConfig, params: dict[str, Any]) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    exp_dict = {key: list(value) if isinstance(value, tuple) else value for key, value in asdict(exp).items()}
+    (root / "config.yaml").write_text(dump_yaml(config) + yaml.safe_dump({"experiment": exp_dict}), encoding="utf-8")
+    (root / "adapted_params.json").write_text(json.dumps(params, indent=2) + "\n", encoding="utf-8")
+
+
+def run_grid(
+    config: Config,
+    exp: ExperimentConfig,
+    key: str,
+    *,
+    log: Any = print,
+) -> list[dict[str, Any]]:
+    """Run every missing leaf of the grid and return one summary per run that was executed."""
+    config.validate()
+    exp.validate()
+    root = Path(config.runtime.output_dir) / key
+    device = resolve_device(config.runtime.device)
+    configure_determinism(config.runtime.deterministic)
+    runs = grid(config, exp)
+    todo = [run for run in runs if config.runtime.overwrite or not is_done(run.directory(root), run.method, exp)]
+    log(f"{key}: {len(runs)} runs in the grid, {len(runs) - len(todo)} already done, {len(todo)} to run -> {root}")
+    summaries: list[dict[str, Any]] = []
+    if not todo:
+        return summaries
+    for method in exp.methods:
+        method_runs = [run for run in todo if run.method == method]
+        if not method_runs:
+            continue
+        method_config = with_method(config, method)
+        seed_everything(config.runtime.seed, device)
+        model, spec = build_model(config.model)
+        if not summaries:
+            write_metadata(root, config, exp, adapted_params(model, spec.name))
+        model = move_model(model, device)
+        runner, _ = setup_adaptation(model, method_config, spec)
+        preprocessing = resolve_preprocessing(method_config, spec)
+        for run in method_runs:
+            summaries.append(_run_one(runner, model, spec, method_config, exp, run, root, device, preprocessing, log))
+        del runner, model
+    return summaries
+
+
+def _run_one(
+    runner: nn.Module,
+    model: nn.Module,
     spec: ModelSpec,
     config: Config,
     exp: ExperimentConfig,
-    lr: float,
-    *,
-    on_phase: Any = None,
-) -> tuple[torch.nn.Module, dict[str, Any]]:
-    """Wrap a device-placed pretrained model for this experiment (shared by ``run`` and ``profile``)."""
-    selecting = exp.trainable_prefixes is not None or bool(exp.frozen_prefixes)
-    runner, info = setup_adaptation(
-        model,
-        config,
-        spec,
-        lr=lr,
-        select_params=select_params(exp.trainable_prefixes, exp.frozen_prefixes) if selecting else None,
-        bn_plan=batchnorm_plan(model, spec, config, exp),
-        on_phase=on_phase,
-    )
-    return runner, info
-
-
-def model_size(model: torch.nn.Module) -> dict[str, Any]:
-    """Size of the pretrained model and its normalization layers, by type (for the model-size table)."""
-    from tnt_pytorch.tent import NORM_TYPES
-
-    counts: dict[str, int] = {}
-    for module in model.modules():
-        if isinstance(module, NORM_TYPES):
-            kind = type(module).__name__
-            counts[kind] = counts.get(kind, 0) + 1
-    return {
-        "total_parameters": sum(p.numel() for p in model.parameters()),
-        "parameter_mb": tensors_mb(model.parameters()),
-        "norm_layers": sum(counts.values()),
-        "norm_layers_by_type": counts,
-    }
-
-
-def _out_dir(config: Config, run_name: str) -> Path:
-    out_dir = Path(config.runtime.output_dir) / run_name
-    if out_dir.exists() and not config.runtime.overwrite:
-        raise FileExistsError(f"output directory already exists: {out_dir} (set runtime.overwrite or pass --overwrite)")
-    return out_dir
-
-
-def _run_name(spec: ModelSpec, label: str, batch_size: int, suffix: str = "") -> str:
-    return f"{spec.name}_{label}_bs{batch_size}{suffix}".replace(":", "-").replace("+", "_")
-
-
-def run_experiment(config: Config, exp: ExperimentConfig, *, name: str | None = None) -> dict[str, Any]:
-    config.validate()
-    exp.validate()
-    started = time.perf_counter()
-    device = resolve_device(config.runtime.device)
-    configure_determinism(config.runtime.deterministic)
-    seed_everything(config.runtime.seed, device)
-    model, spec = build_model(config.model)
-    model = move_model(model, device)
-    batch_size = config.data.batch_size
-    lr = scaled_lr(config, exp)
-    size = model_size(model)
-    runner, info = build_runner(model, spec, config, exp, lr)
-    info = {**info, "model_size": size}
-    label = variant_label(config, exp)
-    run_name = name or exp.name or _run_name(spec, label, batch_size)
-    out_dir = _out_dir(config, run_name)
-    (out_dir / "predictions").mkdir(parents=True, exist_ok=True)
-    adapting = config.adapt.method == "tent"
-    probe = norm_scale_probe(model, exp.track_norm) if exp.track_norm else None
-    optimizer = _optimizer_of(runner)
-    gradients = GradientLog(optimizer) if exp.log_gradients and adapting and optimizer is not None else None
-
-    def observer_factory(dataset: Any) -> StreamRecorder:
-        return StreamRecorder(
-            device,
-            dataset.indices,
-            keep_predictions=exp.save_predictions,
-            warmup_batches=exp.warmup_batches,
-            probe=probe,
-            gradients=gradients,
-        )
-
-    rows: list[dict[str, Any]] = []
-    for item in run_schedule(runner, config, spec, device, observer_factory=observer_factory):
-        recorder = item.observer
-        predictions = recorder.predictions()
-        if predictions is not None:
-            np.savez_compressed(out_dir / "predictions" / f"{item.corruption}_s{item.severity}.npz", **predictions)
-        rows.append(
-            {
-                "run": run_name,
-                "model": spec.name,
-                "method": config.adapt.method,
-                "variant": label,
-                "freeze_pooled_bn": exp.freeze_pooled_bn if config.adapt.method != "source" else "",
-                "batch_size": batch_size,
-                "lr": lr if adapting else 0.0,
-                "seed": config.runtime.seed,
-                "corruption": item.corruption,
-                "severity": item.severity,
-                "examples": item.metrics.examples,
-                "skip_examples": config.data.skip_examples,
-                "error": item.metrics.error,
-                "accuracy": item.metrics.accuracy,
-                "entropy": item.metrics.entropy,
-                "track_norm": exp.track_norm or "",
-                **recorder.summary(),
-                "trainable_params": info.get("adaptable_parameters", 0) if adapting else 0,
-                "manifest": str(getattr(item.dataset, "manifest", "")),
-            }
-        )
-    _write_outputs(out_dir, config, exp, rows, info, device, time.perf_counter() - started)
-    return {"out_dir": out_dir, "rows": rows, "info": info}
-
-
-def _timed(step: Any, inputs: Sequence[torch.Tensor], device: torch.device) -> list[float]:
-    seconds = []
-    for x in inputs:
-        sync(device)
-        started = time.perf_counter()
-        step(x)
-        sync(device)
-        seconds.append(time.perf_counter() - started)
-    return seconds
-
-
-def _ms(values: Sequence[float]) -> tuple[float, float]:
-    return (1000.0 * statistics.fmean(values), 1000.0 * statistics.median(values)) if values else (0.0, 0.0)
-
-
-def _optimizer_of(runner: torch.nn.Module) -> torch.optim.Optimizer | None:
-    for candidate in (runner, getattr(runner, "adapted", None)):
-        optimizer = getattr(candidate, "optimizer", None)
-        if isinstance(optimizer, torch.optim.Optimizer):
-            return optimizer
-    return None
-
-
-def profile_experiment(config: Config, exp: ExperimentConfig, *, name: str | None = None) -> dict[str, Any]:
-    """Experiment 4: cost of one setting on the first split.
-
-    1. plain inference: a copy of the pretrained model, eval mode, no gradients (``plain_ms``);
-    2. prediction latency: the forward pass as run during adaptation (``adaptive_prediction_ms``);
-    3. the whole step including the update (``adapt_total_ms``), split into forward / loss / backward /
-       step.
-    Memory: parameters, trainable parameters, optimizer state, and activations (peak above the memory
-    already held when the timed batches start). Timing excludes data loading (batches are preloaded on
-    the device), synchronizes the device around every step, skips ``warmup_batches`` and reports the
-    mean and the median.
-    """
-    config.validate()
-    exp.validate()
-    device = resolve_device(config.runtime.device)
-    configure_determinism(config.runtime.deterministic)
-    seed_everything(config.runtime.seed, device)
-    model, spec = build_model(config.model)
-    model = move_model(model, device)
-    plain = copy.deepcopy(model).eval()
-    timer = PhaseTimer(device)
-    lr = scaled_lr(config, exp)
-    runner, info = build_runner(model, spec, config, exp, lr, on_phase=timer)
-    label = variant_label(config, exp)
-    run_name = name or exp.name or _run_name(spec, label, config.data.batch_size, "_profile")
-    out_dir = _out_dir(config, run_name)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    corruption, severity = config.data.corruptions[0], config.data.severities[0]
-    loader = split_loader(split_dataset(config, spec, corruption, severity), config, device)
-    warm, timed_n = exp.warmup_batches, exp.profile_batches
-    batches: list[torch.Tensor] = []
-    for inputs, _targets in loader:
-        batches.append(inputs.to(device))
-        if len(batches) >= warm + timed_n:
-            break
-    if len(batches) <= warm:
-        raise ValueError(f"need more than warmup_batches={warm} batches; the split gave {len(batches)}")
-    warm_batches, timed_batches = batches[:warm], batches[warm:]
-
-    def forward(step: torch.nn.Module, inputs: torch.Tensor) -> Any:
-        with autocast(device, config.runtime.amp):
-            return step(inputs)
-
-    with torch.inference_mode():
-        for x in warm_batches:
-            forward(plain, x)
-        reset_peak_memory(device)
-        plain_base = allocated_memory_mb(device)
-        plain_seconds = _timed(lambda x: forward(plain, x), timed_batches, device)
-        plain_peak = peak_memory_mb(device)
-
-    adapting = config.adapt.method == "tent"
-    reset_fn = getattr(runner, "reset", None)
-    if callable(reset_fn):
-        reset_fn()
-    context = torch.enable_grad() if adapting else torch.inference_mode()
-    with context:
-        for x in warm_batches:
-            extract_logits(forward(runner, x), spec.logits_fn)
-        timer.reset()
-        reset_peak_memory(device)
-        adapt_base = allocated_memory_mb(device)
-        adapt_seconds = _timed(lambda x: forward(runner, x), timed_batches, device)
-        adapt_peak = peak_memory_mb(device)
-        phases = timer.summary()
-
-    plain_mean, plain_median = _ms(plain_seconds)
-    adapt_mean, adapt_median = _ms(adapt_seconds)
-    adapt_p95 = 1000.0 * sorted(adapt_seconds)[max(0, math.ceil(0.95 * len(adapt_seconds)) - 1)]
-    trainable = [parameter for parameter in model.parameters() if parameter.requires_grad]
-    row: dict[str, Any] = {
-        "run": run_name,
-        "model": spec.name,
-        "method": config.adapt.method,
-        "variant": label,
-        "batch_size": config.data.batch_size,
-        "corruption": corruption,
-        "severity": severity,
-        "timed_batches": len(timed_batches),
-        "plain_ms": plain_mean,
-        "plain_median_ms": plain_median,
-        "adapt_total_ms": adapt_mean,
-        "adapt_median_ms": adapt_median,
-        "adapt_p95_ms": adapt_p95,
-        "adaptive_prediction_ms": phases["forward_ms"] if adapting else adapt_mean,
-        **({key: value for key, value in phases.items() if key != "timed_batches"} if adapting else {}),
-        "images_per_s_plain": config.data.batch_size / (plain_mean / 1000.0) if plain_mean else 0.0,
-        "images_per_s_adapt": config.data.batch_size / (adapt_mean / 1000.0) if adapt_mean else 0.0,
-        "param_mb": tensors_mb(model.parameters()),
-        "trainable_param_mb": tensors_mb(trainable) if adapting else 0.0,
-        "optimizer_state_mb": optimizer_state_mb(_optimizer_of(runner)),
-        "plain_peak_mb": plain_peak,
-        "plain_activation_mb": max(0.0, plain_peak - plain_base),
-        "adapt_peak_mb": adapt_peak,
-        "adapt_activation_mb": max(0.0, adapt_peak - adapt_base),
-    }
-    exp_dict = _jsonable(asdict(exp))
-    (out_dir / "config.yaml").write_text(dump_yaml(config) + yaml.safe_dump({"experiment": exp_dict}), encoding="utf-8")
-    with (out_dir / "profile.csv").open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(row))
-        writer.writeheader()
-        writer.writerow(row)
-    summary = {
-        "device": device_info(device),
-        "adaptation": {key: value for key, value in info.items() if key != "parameters"},
-        "experiment": exp_dict,
-        "config": config.to_dict(),
-        "profile": row,
-    }
-    (out_dir / "profile.json").write_text(json.dumps(summary, indent=2, default=str) + "\n", encoding="utf-8")
-    return {"out_dir": out_dir, "row": row, "info": info}
-
-
-def _write_outputs(
-    out_dir: Path,
-    config: Config,
-    exp: ExperimentConfig,
-    rows: list[dict[str, Any]],
-    info: dict[str, Any],
+    run: RunKey,
+    root: Path,
     device: torch.device,
-    elapsed: float,
-) -> None:
-    exp_dict = _jsonable(asdict(exp))
-    (out_dir / "config.yaml").write_text(dump_yaml(config) + yaml.safe_dump({"experiment": exp_dict}), encoding="utf-8")
-    with (out_dir / "metrics.csv").open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=METRIC_FIELDS)
-        writer.writeheader()
-        writer.writerows(rows)
-    summary = {
-        "mean_error": statistics.fmean(row["error"] for row in rows) if rows else None,
-        "elapsed_seconds": elapsed,
-        "device": device_info(device),
-        "adaptation": {key: value for key, value in info.items() if key != "parameters"},
-        "experiment": exp_dict,
-        "config": config.to_dict(),
-        "rows": rows,
+    preprocessing: Any,
+    log: Any,
+) -> dict[str, Any]:
+    run_config = with_seed(config, run.seed)
+    run_dir = run.directory(root)
+    seed_everything(run.seed, device)
+    reset(runner)  # every run starts from the pretrained weights (and a fresh optimizer)
+    dataset = split_dataset(run_config, spec, run.corruption, run.severity, preprocessing)
+    loader = split_loader(dataset, run_config, device)
+    trace = TraceWriter(run_dir / "trace.csv")
+    started = time.perf_counter()
+    metrics = evaluate_stream(
+        runner,
+        loader,
+        device,
+        logits_fn=spec.logits_fn,
+        max_batches=run_config.runtime.max_batches,
+        adapting=run.method == "tent",
+        amp=run_config.runtime.amp,
+        observer=trace,
+    )
+    if run.method == "tent" and exp.save_best:
+        best = run_dir / "best.pt"
+        partial = best.with_name("best.pt.partial")
+        torch.save({key: value.detach().cpu() for key, value in model.state_dict().items()}, partial)
+        os.replace(partial, best)
+    trace.finish()
+    seconds = time.perf_counter() - started
+    log(
+        f"  {METHOD_DIRS[run.method]:<11} seed {run.seed:<5} {run.corruption:<10} sev {run.severity}  "
+        f"acc {100 * metrics.accuracy:6.2f}%  entropy {metrics.entropy:.3f}  loss {metrics.loss:.3f}  "
+        f"{metrics.examples} images in {seconds:.1f}s"
+    )
+    return {
+        **asdict(run),
+        "examples": metrics.examples,
+        "accuracy": metrics.accuracy,
+        "entropy": metrics.entropy,
+        "loss": metrics.loss,
+        "batches": trace.rows,
+        "seconds": seconds,
+        "dir": str(run_dir),
     }
-    (out_dir / "results.json").write_text(json.dumps(summary, indent=2, default=str) + "\n", encoding="utf-8")
 
 
-def _jsonable(value: Any) -> Any:
-    if isinstance(value, tuple):
-        return list(value)
-    if isinstance(value, dict):
-        return {key: _jsonable(item) for key, item in value.items()}
-    return value
+def load_best(model: nn.Module, path: str | Path) -> nn.Module:
+    """Load a ``best.pt`` into a freshly built model of the same architecture.
+
+    TENT drops BatchNorm's running statistics (it uses the test batch statistics), so the model is put
+    in TENT's configuration first; the result predicts exactly like the adapted model did.
+    """
+    model = configure_model(model)
+    state = torch.load(Path(path), map_location="cpu", weights_only=True)
+    model.load_state_dict(state, strict=True)
+    return model
 
 
 def set_dotted(data: dict[str, Any], dotted: str, value: Any) -> None:
@@ -475,13 +308,11 @@ def set_dotted(data: dict[str, Any], dotted: str, value: Any) -> None:
     cursor[parts[-1]] = value
 
 
-TUPLE_FIELDS = ("trainable_prefixes", "frozen_prefixes", "bn_source_prefixes")
 _EXPONENT_NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)[eE][+-]?\d+")
 
 
 def parse_override_value(raw: str) -> Any:
-    """YAML value of a ``--set`` override. YAML 1.1 reads ``1e-5`` (no decimal point) as a string;
-    read it as a float instead, so ``--set adapt.lr=1e-5`` works."""
+    """YAML value of a ``--set`` override; ``1e-5`` (which YAML 1.1 reads as a string) is a float."""
     text = raw.strip()
     if _EXPONENT_NUMBER.fullmatch(text):
         return float(text)
@@ -489,79 +320,104 @@ def parse_override_value(raw: str) -> Any:
 
 
 def load_experiment(path: str | Path, overrides: Sequence[str] = ()) -> tuple[Config, ExperimentConfig]:
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     for item in overrides:
         key, separator, raw = item.partition("=")
         if not separator or not key:
             raise ValueError(f"override must look like key=value, got {item!r}")
         set_dotted(data, key.strip(), parse_override_value(raw))
-    raw_exp = data.pop("experiment", None) or {}
+    raw_exp = dict(data.pop("experiment", None) or {})
     unknown = set(raw_exp) - set(ExperimentConfig.__dataclass_fields__)
     if unknown:
         raise ValueError(f"unknown experiment fields: {sorted(unknown)}")
-    for key in TUPLE_FIELDS:
-        if raw_exp.get(key) is not None:
-            raw_exp[key] = tuple(raw_exp[key])
+    if "methods" in raw_exp:
+        raw_exp["methods"] = tuple(_method(item) for item in raw_exp["methods"])
+    if "seeds" in raw_exp:
+        raw_exp["seeds"] = tuple(int(item) for item in raw_exp["seeds"])
     return config_from_dict(data), ExperimentConfig(**raw_exp)
+
+
+def _method(name: str) -> str:
+    try:
+        return METHOD_ALIASES[str(name).strip()]
+    except KeyError:
+        raise ValueError(f"unknown method {name!r}: use without-tnt/source or with-tnt/tent") from None
+
+
+def _csv(value: str | None) -> list[str] | None:
+    return [item.strip() for item in value.split(",") if item.strip()] if value else None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tnt_pytorch.experiments")
     sub = parser.add_subparsers(dest="command", required=True)
-    for command, help_text in (
-        ("run", "accuracy run (experiments 1-3, 6, 8-13)"),
-        ("profile", "cost profile of one setting (experiment 4)"),
-        ("bnstats", "per-layer BatchNorm statistics, forward only (experiment 7)"),
-    ):
-        command_parser = sub.add_parser(command, help=help_text)
+    run_parser = sub.add_parser("run", help="run the grid (skips runs that already have a trace.csv)")
+    params_parser = sub.add_parser("params", help="print the parameters TENT adapts (table T1)")
+    for command_parser in (run_parser, params_parser):
         command_parser.add_argument("--config", type=Path, required=True)
         command_parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")
-        command_parser.add_argument("--name")
-        command_parser.add_argument("--overwrite", action="store_true")
-        if command == "bnstats":
-            command_parser.add_argument("--batch-sizes", default="1,4,16,64", help="group sizes to compare")
+    run_parser.add_argument("--methods", help="comma list: without-tnt,with-tnt (default: both)")
+    run_parser.add_argument("--seeds", help="comma list (default: 46,67,1101)")
+    run_parser.add_argument("--corruptions", help="comma list (default: fog,brightness,snow,frost)")
+    run_parser.add_argument("--severities", help="comma list (default: 1,2,3,4,5)")
+    run_parser.add_argument("--out", type=Path, help="experiments root (default: runtime.output_dir)")
+    run_parser.add_argument("--overwrite", action="store_true", help="rerun runs that are already done")
+    run_parser.add_argument("--dry-run", action="store_true", help="list the runs that would execute")
     args = parser.parse_args(argv)
-    overrides = list(args.overrides)
-    if args.overwrite:
-        overrides.append("runtime.overwrite=true")
-    config, exp = load_experiment(args.config, overrides)
-    if args.command == "bnstats":
-        from tnt_pytorch.bn_analysis import run_bn_analysis
 
-        out_dir = _out_dir(config, args.name or exp.name or f"{config.model.name}_bnstats".replace(".", "-"))
-        sizes = [int(item) for item in args.batch_sizes.split(",") if item.strip()]
-        rows = run_bn_analysis(config, out_dir, sizes)
-        print(f"{len(rows)} layer rows -> {out_dir / 'bn_stats.csv'}")
-        return 0
-    if args.command == "profile":
-        profiled = profile_experiment(config, exp, name=args.name)
-        row = profiled["row"]
-        for key in (
-            "plain_ms",
-            "adaptive_prediction_ms",
-            "adapt_total_ms",
-            "adapt_p95_ms",
-            "forward_ms",
-            "backward_ms",
-            "step_ms",
-            "images_per_s_adapt",
-            "adapt_activation_mb",
-            "optimizer_state_mb",
-        ):
-            if key in row:
-                print(f"{key:<24}{row[key]:>12.3f}")
-        print(f"-> {profiled['out_dir']}")
-        return 0
-    result = run_experiment(config, exp, name=args.name)
-    rows = result["rows"]
-    print(f"{'corruption':<12}{'sev':>4}{'error':>9}{'collapse':>10}{'ms/batch':>10}{'peakMB':>9}")
-    for row in rows:
+    config, exp = load_experiment(args.config, args.overrides)
+    key = model_key(args.config, exp)
+    if args.command == "params":
+        model, spec = build_model(config.model)
+        params = adapted_params(model, spec.name)
         print(
-            f"{row['corruption']:<12}{row['severity']:>4}{row['error']:>9.4f}{row['collapse_rate']:>10.3f}"
-            f"{row['mean_batch_ms']:>10.1f}{row['peak_memory_mb']:>9.0f}"
+            f"{spec.name}: TENT adapts {params['adapted_parameters']:,} of {params['total_parameters']:,} "
+            f"parameters ({params['percent_of_total']:.3f}%) in {params['norm_layers']} normalization layers "
+            f"{params['norm_layers_by_type']}"
         )
-    print(f"mean error {statistics.fmean(r['error'] for r in rows):.4f} -> {result['out_dir']}")
+        return 0
+
+    if args.methods:
+        exp.methods = tuple(_method(item) for item in _csv(args.methods) or [])
+    if args.seeds:
+        exp.seeds = tuple(int(item) for item in _csv(args.seeds) or [])
+    if args.corruptions:
+        config.data.corruptions = tuple(_csv(args.corruptions) or [])
+    if args.severities:
+        config.data.severities = tuple(int(item) for item in _csv(args.severities) or [])
+    if args.out is not None:
+        config.runtime.output_dir = args.out
+    if args.overwrite:
+        config.runtime.overwrite = True
+    if args.dry_run:
+        config.validate()
+        exp.validate()
+        root = Path(config.runtime.output_dir) / key
+        for run in grid(config, exp):
+            done = not config.runtime.overwrite and is_done(run.directory(root), run.method, exp)
+            print(f"{'done' if done else 'todo'}  {run.directory(root)}")
+        return 0
+    started = time.perf_counter()
+    summaries = run_grid(config, exp, key)
+    print(f"{len(summaries)} runs finished in {(time.perf_counter() - started) / 60:.1f} min")
     return 0
+
+
+__all__ = [
+    "DEFAULT_SEEDS",
+    "ExperimentConfig",
+    "METHOD_DIRS",
+    "RunKey",
+    "TRACE_FIELDS",
+    "TraceWriter",
+    "adapted_params",
+    "grid",
+    "load_best",
+    "load_experiment",
+    "main",
+    "model_key",
+    "run_grid",
+]
 
 
 if __name__ == "__main__":  # pragma: no cover

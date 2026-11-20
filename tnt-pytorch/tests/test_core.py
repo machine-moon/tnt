@@ -1,6 +1,6 @@
 import torch
 
-from tnt_pytorch import Norm, Tent, collect_params, configure_model, softmax_entropy
+from tnt_pytorch import Tent, collect_params, configure_model, softmax_entropy
 from tnt_pytorch.models import TinyCNN
 
 
@@ -58,11 +58,3 @@ def test_tent_updates_only_norm_parameters_and_resets() -> None:
     for name, value in model.named_parameters():
         if name in before:
             assert torch.equal(before[name], value)
-
-
-def test_norm_baseline_uses_batch_statistics() -> None:
-    model = TinyCNN(10)
-    normed = Norm(model)
-    assert model.features[1].training
-    assert normed(torch.ones(2, 3, 16, 16)).shape == (2, 10)
-    normed.reset()
