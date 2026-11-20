@@ -149,11 +149,14 @@ def evaluate(
     adapting: bool = False,
     amp: bool = False,
     observer: BatchObserver | None = None,
+    on_batch_metrics: Callable[[int, EvalMetrics, float], None] | None = None,
 ) -> EvalMetrics:
     """Evaluate a model, optionally leaving gradients enabled for Tent.
 
     With an ``observer``, each model step (forward, plus backward and update when adapting) is timed
     with the device synchronized around it and reported to the observer; metrics are unchanged.
+    ``on_batch_metrics`` receives the image offset, batch totals, and UNIX finish time after evaluation
+    and any adaptation update.
     """
     total_examples = 0
     total_correct = 0
@@ -181,10 +184,18 @@ def evaluate(
                 loss = torch.nn.functional.cross_entropy(logits, targets, reduction="sum")
                 entropy = softmax_entropy(logits, dim=1).sum()
             predictions = logits.detach().argmax(dim=1)
-            total_correct += int((predictions == targets).sum().item())
-            total_examples += int(targets.numel())
-            loss_sum += float(loss.detach().item())
-            entropy_sum += float(entropy.detach().item())
+            batch_metrics = EvalMetrics(
+                targets.numel(),
+                int((predictions == targets).sum().item()),
+                float(loss.detach().item()),
+                float(entropy.detach().item()),
+            )
+            if on_batch_metrics is not None:
+                on_batch_metrics(total_examples, batch_metrics, time.time())
+            total_correct += batch_metrics.correct
+            total_examples += batch_metrics.examples
+            loss_sum += batch_metrics.loss_sum
+            entropy_sum += batch_metrics.entropy_sum
             if observer is not None:
                 observer.batch(inputs, targets, logits.detach(), seconds)
     if observer is not None:
