@@ -1,0 +1,9 @@
+{
+  "examples": 50000,
+  "correct": 33074,
+  "accuracy": 0.66148,
+  "error": 0.33852000000000004,
+  "loss": 1.5695427848052979,
+  "entropy": 0.9217368884086609,
+  "manifest": "fog/4;order=shuffle;seed=46;n=50000;sha256=04aa0fa65808fa3b"
+}

@@ -137,7 +137,9 @@ LeViT has two BatchNorm layers after global pooling, which see a single value pe
 | ViT-B/16 † | 46.9% | same as no adaptation | 54.2% | +7.3 vs no adaptation |
 | ConvNeXt-Tiny | not yet run | | | |
 
-† ViT-B/16 was run on an Apple M5 (MPS, bfloat16), while the other models ran on an RTX 3060 Ti, so its timings are not comparable. Its images are the same as ours: rerunning the unadapted model on our GPU matches its accuracy within 0.02 points per corruption. See [`docs/results/vitb_weather_mps.md`](docs/results/vitb_weather_mps.md).
+† ViT-B/16 was run on an Apple M5 (MPS, bfloat16), while the other models ran on an RTX 3060 Ti, so its timings are not comparable. Its images are the same as ours: rerunning the unadapted model on our GPU matches its accuracy within 0.02 points per corruption.
+
+The ViT-B/16 rerun covers 50,000 images per split across four corruptions, five severities, and three seeds. [Rerun report](ishar-experiments/report/summary.md)
 
 Main findings so far:
 
