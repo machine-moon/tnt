@@ -98,7 +98,6 @@ code (`convnext_large` for now; the plan has Tiny vs Large still open).
 
 ```bash
 uv run --no-sync --with matplotlib python analysis/figures.py
-uv run --no-sync --with matplotlib python analysis/figures.py --stream fog:5:46     # optional stream plot
 # add teammates' folders (they have no model level, so point straight at them):
 uv run --no-sync --with matplotlib python analysis/figures.py \
     --model resnet50=../ashwin-experiments/resnet50 --model levit=../ashwin-experiments/levit \
@@ -107,7 +106,9 @@ uv run --no-sync --with matplotlib python analysis/figures.py \
 
 This writes to `../ashwin-experiments/figures/`: F1-F4 `entropy_vs_loss_<model>.png` (without TENT, one point
 per corruption × severity, mean over seeds), F5-F8 `accuracy_<corruption>.png` (accuracy by severity, every model
-with and without TENT, ± std over seeds), T1 `adapted_params.md`, T2 `latency.md` (ms per batch from consecutive
+with and without TENT, ± std over seeds), chunked accuracy and live entropy over the stream `stream_accuracy_<model>.png` / `stream_entropy_<model>.png`
+(rows = corruptions, columns = severities; faint = per-batch mean across seeds, bold = trailing average over
+`--smooth` batches, default 16; `--no-stream` skips them), T1 `adapted_params.md`, T2 `latency.md` (ms per batch from consecutive
 `time` values), and the numbers behind them (`runs.csv`, `entropy_loss.csv`, `accuracy.csv`). Run-level averages
 weight each batch by its size; a trace does not record its last batch's size, so it is taken as `--images`
 (default 50,000) minus the last `step`; pass `--images` if the runs used a subset.

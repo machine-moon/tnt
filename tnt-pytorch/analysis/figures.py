@@ -7,7 +7,7 @@ added with ``--model name=path`` (their folders have no model level, so point st
     python analysis/figures.py
     python analysis/figures.py --model resnet50=../ashwin-experiments/resnet50 \\
         --model levit=../ashwin-experiments/levit --model vitb=../../ishar-experiments
-    python analysis/figures.py --stream fog:5:46      # optional: accuracy / entropy over the stream
+    python analysis/figures.py --smooth 32            # wider trailing average on the stream figures
 
 Run-level numbers weight every batch by its size, so they are averages over images (plan section 4). A
 trace does not store the size of its last batch, so it is ``--images`` (default 50,000, every image of an
@@ -18,6 +18,9 @@ Outputs (``--out``, default ``../ashwin-experiments/figures``):
     F5-F8  accuracy_<corruption>.png      accuracy by severity, every model with and without TENT
     T1     adapted_params.csv / .md       from each model folder's adapted_params.json
     T2     latency.csv / .md              ms per batch = differences of consecutive trace times
+    stream_accuracy_<model>.png / stream_entropy_<model>.png   chunked accuracy and live entropy over the
+           stream (acc / entropy columns): rows = corruptions, columns = severities, mean across seeds per batch
+           (faint) and a trailing average over --smooth batches (bold, default 16); --no-stream skips them
     runs.csv, entropy_loss.csv, accuracy.csv   the numbers behind the figures
 
 Needs matplotlib: ``uv run --with matplotlib python analysis/figures.py``.
@@ -384,40 +387,117 @@ def latency_table(runs: Sequence[Run]) -> list[dict]:
     return rows
 
 
-def stream_plot(runs_dirs: dict[str, Path], spec: str, out: Path, plt) -> None:
-    """Optional: per-batch accuracy and entropy over the stream for one corruption:severity:seed."""
-    corruption, severity, seed = spec.split(":")
-    colors = model_colors(runs_dirs)
-    fig, (ax_acc, ax_ent) = plt.subplots(1, 2, figsize=(10, 3.8), dpi=160)
-    for ax in (ax_acc, ax_ent):
-        _style(ax)
-    for model, root in runs_dirs.items():
-        for method, method_label in METHODS:
-            path = root / method / f"seed-{seed}" / corruption / f"severity-{severity}" / "trace.csv"
-            if not path.is_file():
-                continue
-            with path.open(newline="", encoding="utf-8") as handle:
-                rows = list(csv.DictReader(handle))
-            steps = [int(row["step"]) for row in rows]
-            style = {
-                "color": colors[model],
-                "linewidth": 1.4,
-                "linestyle": "--" if method == "without-tnt" else "-",
-                "label": f"{label(model)} {method_label}",
-            }
-            ax_acc.plot(steps, [float(row["acc"]) for row in rows], **style)
-            ax_ent.plot(steps, [float(row["entropy"]) for row in rows], **style)
-    ax_acc.set_ylabel("Batch accuracy (%)", color=INK)
-    ax_ent.set_ylabel("Batch mean entropy", color=INK)
-    for ax in (ax_acc, ax_ent):
-        ax.set_xlabel("Images seen (step)", color=INK)
-    ax_ent.legend(frameon=False, fontsize=7, labelcolor=INK)
-    fig.suptitle(
-        f"{corruption} severity {severity}, seed {seed}: over the stream", color=INK, fontsize=11, x=0.01, ha="left"
-    )
-    fig.tight_layout()
-    fig.savefig(out / f"stream_{corruption}_s{severity}_seed{seed}.png")
-    plt.close(fig)
+def moving_average(values: Sequence[float], window: int) -> list[float]:
+    """Trailing mean over the last ``window`` batches (shorter at the start of the stream)."""
+    out, total = [], 0.0
+    for index, value in enumerate(values):
+        total += value
+        if index >= window:
+            total -= values[index - window]
+        out.append(total / min(index + 1, window))
+    return out
+
+
+def seed_mean_stream(root: Path, method: str, corruption: str, severity: int, column: str) -> tuple[list, list]:
+    """Per-batch mean of ``column`` across every seed's trace.csv for one cell, aligned by ``step``."""
+    by_step: dict[int, list[float]] = defaultdict(list)
+    for path in sorted((root / method).glob(f"seed-*/{corruption}/severity-{severity}/trace.csv")):
+        with path.open(newline="", encoding="utf-8") as handle:
+            for row in csv.DictReader(handle):
+                by_step[int(row["step"])].append(float(row[column]))
+    steps = sorted(by_step)
+    return steps, [statistics.fmean(by_step[step]) for step in steps]
+
+
+STREAM_METRICS = (
+    ("acc", "accuracy", "Chunked accuracy (%)"),
+    ("entropy", "entropy", "Live entropy (nats)"),
+)
+STREAM_STYLE = {"without-tnt": ("#2f3a4a", "--"), "with-tnt": ("#16879b", "-")}
+
+
+def stream_grid(model: str, root: Path, out: Path, plt, window: int = 16) -> list[Path]:
+    """Chunked accuracy and live entropy for one model: rows = corruptions, columns = severities.
+
+    Faint lines: the per-batch value averaged over the seeds. Bold: a trailing average over ``window``
+    batches of that seed mean (``window`` <= 1 draws the seed mean only).
+    """
+    from matplotlib.lines import Line2D
+    from matplotlib.ticker import FuncFormatter
+
+    cells = {
+        (method, corruption, severity, column): seed_mean_stream(root, method, corruption, severity, column)
+        for method, _ in METHODS
+        for corruption in CORRUPTIONS
+        for severity in SEVERITIES
+        for column, _, _ in STREAM_METRICS
+    }
+    if not any(steps for steps, _ in cells.values()):
+        return []
+    written = []
+    for column, file_tag, title in STREAM_METRICS:
+        fig, axes = plt.subplots(
+            len(CORRUPTIONS), len(SEVERITIES), figsize=(13, 8.2), dpi=160, sharex=True, sharey=True, squeeze=False
+        )
+        top = 0.0
+        for row, corruption in enumerate(CORRUPTIONS):
+            for col, severity in enumerate(SEVERITIES):
+                ax = axes[row][col]
+                _style(ax)
+                for method, _ in METHODS:
+                    steps, values = cells[(method, corruption, severity, column)]
+                    if not steps:
+                        continue
+                    color, dash = STREAM_STYLE[method]
+                    top = max(top, max(values))
+                    if window > 1:
+                        ax.plot(steps, values, color=color, linewidth=0.5, alpha=0.22, zorder=1)
+                        ax.plot(
+                            steps, moving_average(values, window), color=color, linewidth=1.6, linestyle=dash, zorder=2
+                        )
+                    else:
+                        ax.plot(steps, values, color=color, linewidth=1.0, linestyle=dash, zorder=2)
+                if row == 0:
+                    ax.set_title(f"Severity {severity}", color=INK, fontsize=10)
+                if col == 0:
+                    ax.set_ylabel(corruption.capitalize(), color=INK, fontsize=10, fontweight="bold", labelpad=10)
+                ax.tick_params(labelsize=7)
+                ax.set_xticks([0, 25000, 50000])
+                ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x / 1000:g}k" if x else "0"))
+        if column == "acc":
+            axes[0][0].set_ylim(0, 100)
+        else:
+            axes[0][0].set_ylim(0, max(top * 1.05, 0.1))
+        fig.supxlabel("Images processed before batch", color=INK, fontsize=10)
+        fig.suptitle(f"{label(model)} · {title}", color=INK, fontsize=15, fontweight="bold", x=0.01, ha="left", y=0.995)
+        smooth = f" Bold lines show a trailing average over {window} batches." if window > 1 else ""
+        fig.text(0.01, 0.945, f"Faint lines show batch means across seeds.{smooth}", color=MUTED, fontsize=9)
+        handles = [
+            Line2D(
+                [],
+                [],
+                color=STREAM_STYLE[method][0],
+                linestyle=STREAM_STYLE[method][1],
+                linewidth=1.6,
+                label=method_label,
+            )
+            for method, method_label in (("without-tnt", "Without TENT"), ("with-tnt", "With TENT"))
+        ]
+        fig.legend(
+            handles=handles,
+            frameon=False,
+            fontsize=9,
+            labelcolor=INK,
+            ncol=2,
+            loc="upper right",
+            bbox_to_anchor=(0.995, 0.995),
+        )
+        fig.tight_layout(rect=(0, 0, 1, 0.955))
+        path = out / f"stream_{file_tag}_{model}.png"
+        fig.savefig(path)
+        plt.close(fig)
+        written.append(path)
+    return written
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -437,7 +517,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--images", type=int, default=50000, help="images per run (to size the last batch)")
     parser.add_argument("--out", type=Path, help="output folder (default: <root>/figures)")
-    parser.add_argument("--stream", action="append", default=[], metavar="CORRUPTION:SEVERITY:SEED")
+    parser.add_argument(
+        "--smooth", type=int, default=16, help="trailing average for the stream figures, in batches (1 = none)"
+    )
+    parser.add_argument("--no-stream", action="store_true", help="skip the chunked accuracy / live entropy figures")
     args = parser.parse_args(argv)
 
     if args.model:
@@ -468,8 +551,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     write_csv(out / "entropy_loss.csv", entropy_vs_loss(runs, out, plt))
     write_csv(out / "accuracy.csv", accuracy_bars(runs, out, plt))
-    for spec in args.stream:
-        stream_plot(model_dirs, spec, out, plt)
+    if not args.no_stream:
+        for model, root in model_dirs.items():
+            stream_grid(model, root, out, plt, args.smooth)
     print(f"figures and tables -> {out}")
     return 0
 
