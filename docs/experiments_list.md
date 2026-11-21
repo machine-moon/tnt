@@ -1,6 +1,6 @@
 # Experiments (LeViT-256 branch; same plan for every model)
 
-Status as of 2026-11-15. Result lines are for LeViT-256 unless they name ResNet-50. ViT-B results (teammate): `docs/results/vitb_weather_mps.md`. ConvNeXt-Tiny: not run.
+Status as of 2026-11-15. Result lines are for LeViT-256 unless they name ResNet-50. ConvNeXt-Tiny: not run. [ViT-B/16 rerun report](../ishar-experiments/report/summary.md)
 
 All runs use the ImageNet-C weather subset (snow, frost, fog, brightness) at severity 5 and seed 0. TENT is run as published, with the head fix off, unless stated. **Stream length is 10,000 images per corruption (the first 10,000 of a seeded shuffle of the 50,000), except E1 and E7 (2,048 images) and E2 at 50,000 where marked.**
 
@@ -71,7 +71,7 @@ All runs use the ImageNet-C weather subset (snow, frost, fog, brightness) at sev
 * **E11: Confidence-shortcut test (models with a final norm before the classifier: ConvNeXt-Tiny, ViT-B)**
    * **Runs: TENT with that final norm frozen, at batch 1, 4 and 16. Plain TENT at the same batch sizes is E3.**
    * **Purpose: whether TENT's batch-size failures on those models come from the final norm.**
-   * **Status (2026-11-15): dropped for LeViT and ResNet-50, where it doesn't apply (BatchNorm models). Run on ViT-B by a teammate: freezing the final LayerNorm changes mean accuracy by at most 0.2 points (`docs/results/vitb_weather_mps.md`).**
+   * **Status (2026-11-15): dropped for LeViT and ResNet-50, where it doesn't apply (BatchNorm models). Run on ViT-B by a teammate: freezing the final LayerNorm changes mean accuracy by at most 0.2 points.**
 * **Option A: small-batch runs (in `plan.py`, same small batch sizes as E11). Not run; dropped on 2026-11-15.**
 
 ## Optional (E12 kept, E13 done)

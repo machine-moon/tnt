@@ -20,7 +20,7 @@ Severity 5 reproduces E2's no-adaptation runs exactly, so saving the loss change
 | ResNet-50 | 16.9% | 23.6% | 24.6% | 59.3% | 31.1% | 31.1% |
 | ViT-B/16 | 39.06% | 42.58% | 37.62% | 68.46% | 46.93% | 46.93% (teammate's E2 on a Mac: 39.08 / 42.57 / 37.63 / 68.44) |
 
-**Same images as the teammate's ViT-B runs.** ViT-B on the VM's ImageNet-C copy matches the teammate's E2 (Hugging Face mirror, Apple M5) within 0.02 points per corruption, one or two images out of 10,000 (BF16 on different hardware). A different set of 10,000 images would differ by about a point. So both copies give the same images in the same seeded order, and the "image identity unverified" caveat in `vitb_weather_mps.md` no longer applies.
+**Same images as the teammate's ViT-B runs.** ViT-B on the VM's ImageNet-C copy matches the teammate's E2 (Hugging Face mirror, Apple M5) within 0.02 points per corruption, one or two images out of 10,000 (BF16 on different hardware). A different set of 10,000 images would differ by about a point. So both copies give the same images in the same seeded order.
 
 ## Figure 2: mean entropy vs mean loss (`figures/raw_entropy_loss_sets_2026-11-16.png`, three models; the 2026-11-15 version has two)
 
