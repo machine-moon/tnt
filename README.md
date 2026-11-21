@@ -141,8 +141,6 @@ LeViT has two BatchNorm layers after global pooling, which see a single value pe
 
 The ViT-B/16 rerun covers 50,000 images per split across four corruptions, five severities, and three seeds. [Rerun report](ishar-experiments/report/summary.md)
 
-The earlier ViT-B/16 baseline used 10,000 images per split with seed 0. [Baseline metrics and plots](ishar-experiments/vitb_entropy_loss/)
-
 Main findings so far:
 
 - **The ResNet-50 baseline reproduces the paper.** On the full 50,000-image stream, TENT's error is within about 1 point of the paper on each of the four corruptions, and TENT's gain over Norm grows from +4.2 to +8.2 points.

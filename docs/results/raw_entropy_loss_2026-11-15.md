@@ -40,7 +40,7 @@ Mean entropy (nats) / mean loss / accuracy.
 
 ## ViT-B/16 per split (10,000 images)
 
-Mean entropy (nats) / mean loss / accuracy. [ViT-B/16 entropy–loss figure](../../ishar-experiments/vitb_entropy_loss/raw_entropy_loss_vitb_2026-11-16.png)
+Mean entropy (nats) / mean loss / accuracy.
 
 | Severity | Snow | Frost | Fog | Brightness |
 |---|---|---|---|---|
