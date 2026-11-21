@@ -38,9 +38,9 @@ Mean entropy (nats) / mean loss / accuracy.
 | 4 | 2.15 / 2.73 / 45.7% | 2.02 / 2.76 / 47.1% | 1.55 / 1.78 / 60.9% | 0.93 / 1.05 / 74.4% |
 | 5 | 2.30 / 3.12 / 40.5% | 2.27 / 3.29 / 40.2% | 2.12 / 2.58 / 48.3% | 1.08 / 1.20 / 71.5% |
 
-## ViT-B/16 per split (from `figures/raw_entropy_loss_vitb_2026-11-16.png`; all 10,000 images)
+## ViT-B/16 per split (10,000 images)
 
-Mean entropy (nats) / mean loss / accuracy.
+Mean entropy (nats) / mean loss / accuracy. [ViT-B/16 entropy–loss figure](../../ishar-experiments/vitb_entropy_loss/raw_entropy_loss_vitb_2026-11-16.png)
 
 | Severity | Snow | Frost | Fog | Brightness |
 |---|---|---|---|---|
