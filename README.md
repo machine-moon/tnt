@@ -287,6 +287,25 @@ The `outputs/` folder is not committed to git. Copies of the main result tables 
 - Every timm checkpoint is pinned in its config. TENT uses the paper's ImageNet setting: SGD with momentum, lr 2.5e-4 at batch 64 (scaled linearly with batch size in E3), one step per batch, and a reset before each corruption. The paper does not state the momentum coefficient, and we use 0.9.
 - All reported results come from a single seed. Across three seeds (E13), the standard deviation of mean accuracy is under 0.35 points for no adaptation, Norm and ResNet-50's TENT, but 6.9 points for LeViT's TENT (mean 42.4%, against 54.5% for Norm). The direction of the LeViT result holds, while the size of its drop depends on the seed.
 
+## ResNet-50 and LeViT under the experiment plan (Ashwin)
+
+The plan's grid for ResNet-50 (`resnet50.tv_in1k`) and LeViT-256 (`levit_256.fb_dist_in1k`): without TENT and with
+TENT, seeds 46, 67 and 1101, fog/brightness/snow/frost, severities 1-5, all 50,000 images per split, batch 64,
+learning rate 0.00025 (120 runs per model). Results are in [`ashwin-experiments/`](ashwin-experiments/), one folder per
+run (`<model>/<without-tnt|with-tnt>/seed-*/<corruption>/severity-*/trace.csv`, plus `best.pt` with TENT), and the
+figures and tables in [`ashwin-experiments/figures/`](ashwin-experiments/figures/). From `tnt-pytorch/`:
+
+```bash
+uv run --no-sync python scripts/ashwin_weather_grid.py --model resnet50      # 120 runs; rerunning resumes
+uv run --no-sync python scripts/ashwin_weather_grid.py --model levit
+uv run --no-sync --with matplotlib python analysis/figures.py                 # figures and tables
+```
+
+`ashwin_weather_grid.py --help` lists the options (`--data`, `--device`, `--seeds`, `--corruptions`, `--severities`,
+`--num-examples`, `--dry-run`). `analysis/figures.py` writes the entropy-vs-loss scatter per model, accuracy by
+severity per corruption, chunked accuracy and live entropy over the stream, and the adapted-parameter and latency
+tables; add other models' result folders with `--model name=path`.
+
 ## References
 
 - D. Wang, E. Shelhamer, S. Liu, B. Olshausen, T. Darrell. **Tent: Fully Test-Time Adaptation by Entropy Minimization.** ICLR 2021. [arXiv:2006.10726](https://arxiv.org/abs/2006.10726). Our notes are in [`docs/tent-paper-notes.md`](docs/tent-paper-notes.md).
