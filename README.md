@@ -302,9 +302,12 @@ uv run --no-sync --with matplotlib python analysis/figures.py                 # 
 ```
 
 `ashwin_weather_grid.py --help` lists the options (`--data`, `--device`, `--seeds`, `--corruptions`, `--severities`,
-`--num-examples`, `--dry-run`). `analysis/figures.py` writes the entropy-vs-loss scatter per model, accuracy by
-severity per corruption, chunked accuracy and live entropy over the stream, and the adapted-parameter and latency
-tables; add other models' result folders with `--model name=path`.
+`--num-examples`, `--dry-run`). Every figure and table in `ashwin-experiments/figures/` was produced by
+`analysis/figures.py` (the command above) from the `trace.csv` files: the entropy-vs-loss scatter per model
+(`entropy_vs_loss_<model>.png`), accuracy by severity per corruption (`accuracy_<corruption>.png`), chunked accuracy
+and live entropy over the stream (`stream_accuracy_<model>.png`, `stream_entropy_<model>.png`), the adapted-parameter
+and latency tables (`adapted_params.md`, `latency.md`) and the numbers behind them (`runs.csv`, `accuracy.csv`,
+`entropy_loss.csv`). Add other models' result folders with `--model name=path`.
 
 ## References
 
