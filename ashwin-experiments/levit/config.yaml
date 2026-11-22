@@ -1,0 +1,58 @@
+data:
+  root: data
+  corruptions:
+  - fog
+  - brightness
+  - snow
+  - frost
+  severities:
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  num_examples: null
+  skip_examples: 0
+  order: shuffle
+  batch_size: 64
+  num_workers: 4
+  normalize: null
+  drop_last: false
+model:
+  source: timm
+  name: levit_256.fb_dist_in1k
+  pretrained: true
+  num_classes: 1000
+  factory: null
+  checkpoint: null
+  logits: null
+  normalize: null
+adapt:
+  method: tent
+  steps: 1
+  episodic: false
+  optimizer: sgd
+  lr: 0.00025
+  beta1: 0.9
+  beta2: 0.999
+  momentum: 0.9
+  weight_decay: 0.0
+runtime:
+  device: auto
+  seed: 0
+  deterministic: true
+  amp: false
+  compile: false
+  max_batches: null
+  output_dir: ../ashwin-experiments
+  overwrite: false
+experiment:
+  key: levit
+  methods:
+  - source
+  - tent
+  save_best: true
+  seeds:
+  - 46
+  - 67
+  - 1101
