@@ -30,7 +30,7 @@ runtime:
   device: auto
   seed: 0                   # only used to build the model; every run uses its own seed from experiment.seeds
   deterministic: true
-  amp: false
+  amp: true                 # BF16 autocast: the setting of the ViT-B grid in ishar-experiments (protocol.json)
   output_dir: ../ashwin-experiments   # results go to <output_dir>/vitb/without-tnt|with-tnt/seed-*/...
   overwrite: false
 experiment:

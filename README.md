@@ -38,6 +38,9 @@ ashwin-experiments/
 `-- figures/   F1-F8, T1-T2 (analysis/figures.py)
 ```
 
+Ishar's ViT-B/16 runs (same grid, 50,000 images per split) are in [`ishar-experiments/`](ishar-experiments/), with
+their report in [`ishar-experiments/report/summary.md`](ishar-experiments/report/summary.md).
+
 ## Repository layout
 
 | Path | Contents |
@@ -46,6 +49,8 @@ ashwin-experiments/
 | `tnt-pytorch/src/tnt_pytorch/` | `tent.py` (TENT), `experiments.py` (the run grid and `trace.csv`), `evaluate.py` (batch loop), `models.py` (timm models), `data/` (ImageNet-C loader and download) |
 | `tnt-pytorch/cfgs/` | `resnet50_`, `levit_`, `vitb_` and `convnext_weather.yaml` |
 | `tnt-pytorch/analysis/figures.py` | Figures F1-F8 and tables T1-T2 from the traces |
+| `tnt-pytorch/scripts/vitb_weather_grid.py`, `vitb_weather_report.py` | Ishar's ViT-B grid runner and report |
+| [`ishar-experiments/`](ishar-experiments/) | ViT-B/16 traces, metrics and report |
 | [`tnt-flax/`](tnt-flax/) | A minimal JAX/Flax port of TENT (not used for the experiments) |
 | [`docs/`](docs/) | Paper notes and write-ups from the earlier study (before this experiment plan) |
 

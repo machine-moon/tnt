@@ -947,7 +947,7 @@ Not claimed: why the gradient is so large; the batch-1 explanation (hypothesis).
 
 ## ViT-B/16 (teammate, 2026-11-14): pointer
 
-Full results and protocol: `docs/results/vitb_weather_mps.md`. Model `vit_base_patch16_224.orig_in21k_ft_in1k` (LayerNorm only, so no adaptation is also the Norm baseline);
+Model `vit_base_patch16_224.orig_in21k_ft_in1k` (LayerNorm only, so no adaptation is also the Norm baseline);
 TENT adapts 38,400 parameters (0.044%).
 
 - E2 (batch 64, 10,000 images, seed 0): no adaptation 46.9% → TENT 54.2% (+7.3). **TENT helps on every corruption, fog most** (37.6% → 50.4%, +12.8), the opposite of LeViT.

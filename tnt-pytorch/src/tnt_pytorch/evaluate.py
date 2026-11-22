@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -38,12 +39,26 @@ class EvalMetrics:
         return self.correct / self.examples if self.examples else 0.0
 
     @property
+    def error(self) -> float:
+        return 1.0 - self.accuracy
+
+    @property
     def loss(self) -> float:
         return self.loss_sum / self.examples if self.examples else 0.0
 
     @property
     def entropy(self) -> float:
         return self.entropy_sum / self.examples if self.examples else 0.0
+
+    def to_dict(self) -> dict[str, float | int]:
+        return {
+            "examples": self.examples,
+            "correct": self.correct,
+            "accuracy": self.accuracy,
+            "error": self.error,
+            "loss": self.loss,
+            "entropy": self.entropy,
+        }
 
 
 class BatchObserver(Protocol):
@@ -66,13 +81,15 @@ def evaluate(
     adapting: bool = False,
     amp: bool = False,
     observer: BatchObserver | None = None,
+    on_batch_metrics: Callable[[int, EvalMetrics, float], None] | None = None,
 ) -> EvalMetrics:
     """Run one pass over ``loader``; with ``adapting`` gradients stay enabled so Tent can update.
 
     The logits are the ones used for the prediction: for Tent they come from the forward pass before
     that batch's update (``forward_and_adapt`` returns the pre-update output). With an ``observer``, the
     device is synchronized after each model step (forward, plus backward and update when adapting), so
-    ``observer.batch`` runs once that batch is fully finished.
+    ``observer.batch`` runs once that batch is fully finished. ``on_batch_metrics`` receives the image
+    offset, the batch totals, and the UNIX time after evaluation and any adaptation update.
     """
     total_examples = 0
     total_correct = 0
@@ -99,10 +116,18 @@ def evaluate(
             logits = logits.detach().float()
             loss = torch.nn.functional.cross_entropy(logits, targets, reduction="sum")
             entropy = softmax_entropy(logits, dim=1).sum()
-            total_correct += int((logits.argmax(dim=1) == targets).sum().item())
-            total_examples += int(targets.numel())
-            loss_sum += float(loss.item())
-            entropy_sum += float(entropy.item())
+            batch_metrics = EvalMetrics(
+                int(targets.numel()),
+                int((logits.argmax(dim=1) == targets).sum().item()),
+                float(loss.item()),
+                float(entropy.item()),
+            )
+            if on_batch_metrics is not None:
+                on_batch_metrics(total_examples, batch_metrics, time.time())
+            total_correct += batch_metrics.correct
+            total_examples += batch_metrics.examples
+            loss_sum += batch_metrics.loss_sum
+            entropy_sum += batch_metrics.entropy_sum
             if observer is not None:
                 observer.batch(inputs, targets, logits, seconds)
     if observer is not None:
