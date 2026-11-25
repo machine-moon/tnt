@@ -55,7 +55,7 @@ def scatter_panel(ax, values):
 
 def scatter_figures(models, values, figures_dir):
     packed, axs = plt.subplots(2, 2, figsize=(8.4, 6.5))
-    packed.suptitle("Predictive entropy and cross-entropy loss before adaptation", fontsize=16, y=.98)
+    packed.suptitle("F1–F4. Predictive entropy and cross-entropy loss before adaptation", fontsize=16, y=.98)
     packed.subplots_adjust(left=.10, right=.97, top=.765, bottom=.15, wspace=.22, hspace=.50)
     packed.supxlabel("Mean predictive entropy (nats)", y=.078, fontsize=11)
     packed.supylabel("Mean cross-entropy loss (nats)", x=.02, y=.455, fontsize=11)
@@ -84,7 +84,7 @@ def scatter_figures(models, values, figures_dir):
 
 def accuracy_heatmap(models, change, images):
     fig, axes = plt.subplots(2, 2, figsize=(8.4, 5.4), sharex=True, sharey=True)
-    fig.suptitle("Change in top-1 accuracy with TENT", fontsize=16, y=.98)
+    fig.suptitle("F5–F8. Change in top-1 accuracy with TENT", fontsize=16, y=.98)
     fig.subplots_adjust(left=.20, right=.97, top=.85, bottom=.275, wspace=.14, hspace=.37)
     limit = max(5, 5 * np.ceil(np.abs(change).max() / 5))
     cmap = LinearSegmentedColormap.from_list("accuracy_change", ("#97442c", "#fbfaf7", "#285f86"))
@@ -179,8 +179,9 @@ def summary_tables(models, runs, params, tables_dir):
             writer = csv.writer(f)
             writer.writerow([col.replace("\n", " ") for col in header])
             writer.writerows(rows)
-    fig = plt.figure(figsize=(8.5, 5.3))
-    boxes = [(.04, .58, .92, .30), (.04, .16, .92, .30)]
+    fig = plt.figure(figsize=(8.5, 5.8))
+    fig.suptitle("T1–T2. Cost of test-time adaptation", fontsize=16, y=.98)
+    boxes = [(.04, .57, .92, .27), (.04, .16, .92, .30)]
     for box, labels, cells, name, widths in zip(
         boxes, columns, (t1, t2), ("T1. Parameters updated by TENT", "T2. Per-image latency and mean top-1 accuracy change"),
         ((.26, .25, .26, .23), (.25, .18, .18, .14, .25)),
