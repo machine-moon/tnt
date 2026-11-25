@@ -12,123 +12,102 @@ from matplotlib.ticker import MaxNLocator
 
 NAMES = ("Fog", "Brightness", "Snow", "Frost")
 METHODS = ("Without TENT", "With TENT")
-INK = "#193142"
-SECONDARY = "#496171"
-GRID = "#dce6ed"
-CORRUPTION = ("#1b63a2", "#9a5700", "#ac4663", "#157c70")
+INK = "#222222"
+SECONDARY = "#505050"
+CORRUPTION = ("#33658a", "#ab620a", "#975073", "#2c7969")
 MARKERS = ("o", "s", "^", "D", "P")
-BASE = "#5e7285"
-TENT = "#007d78"
+BASE = "#474747"
+TENT = "#215c89"
 STYLE = {
-    "font.family": "DejaVu Sans", "font.size": 10, "text.color": INK,
-    "axes.labelcolor": INK, "axes.edgecolor": GRID, "axes.spines.top": False,
-    "axes.spines.right": False, "xtick.color": SECONDARY, "ytick.color": SECONDARY,
-    "axes.axisbelow": True, "grid.color": GRID, "grid.linewidth": .6,
-    "savefig.facecolor": "white", "svg.fonttype": "none",
+    "font.family": "STIXGeneral", "mathtext.fontset": "stix", "font.size": 11,
+    "text.color": INK, "axes.labelcolor": INK, "axes.edgecolor": "#747474",
+    "axes.linewidth": .6, "axes.spines.top": False, "axes.spines.right": False,
+    "xtick.color": INK, "ytick.color": INK, "xtick.major.width": .6,
+    "ytick.major.width": .6, "xtick.major.size": 3, "ytick.major.size": 3,
+    "axes.axisbelow": True, "grid.color": "#dedede", "grid.linewidth": .45,
+    "savefig.facecolor": "white", "svg.fonttype": "none", "pdf.fonttype": 42,
 }
 SMOOTHING_BATCHES = 16
 HEATMAP_NAME = "F5-F8_accuracy_change_heatmap"
 
 
-def heading(fig, title, subtitle):
-    fig.text(.085, .96, title, ha="left", va="top", fontsize=18, weight="bold")
-    fig.text(.085, .904, subtitle, ha="left", va="top", fontsize=9, color=SECONDARY)
-
-
 def scatter_keys(fig):
-    for label, handles, x, anchor in (
-        ("Corruption", [Line2D([], [], marker="o", ls="", color=c, label=n)
-                        for c, n in zip(CORRUPTION, NAMES)], .085, .19),
-        ("Severity", [Line2D([], [], marker=mark, ls="", color=BASE, label=str(i))
-                      for i, mark in enumerate(MARKERS, 1)], .57, .65),
-    ):
-        fig.text(x, .846, label, va="center", fontsize=8, weight="bold")
-        fig.legend(handles=handles, loc="center left", bbox_to_anchor=(anchor, .846),
-                   ncol=len(handles), frameon=False, handletextpad=.20,
-                   columnspacing=.65, borderaxespad=0, fontsize=8)
+    # A line swatch identifies a colour without implying a severity.
+    weather = [Line2D([], [], color=c, lw=3, label=n) for c, n in zip(CORRUPTION, NAMES)]
+    severity = [Line2D([], [], color=BASE, marker=m, ls="", markersize=5, label=str(i))
+                for i, m in enumerate(MARKERS, 1)]
+    for x, handles, title in ((.25, weather, "Corruption"), (.75, severity, "Severity")):
+        fig.legend(handles=handles, title=title, loc="upper center", bbox_to_anchor=(x, .915),
+                   ncol=len(handles), frameon=False, fontsize=10, title_fontsize=10,
+                   handlelength=1, handletextpad=.4, columnspacing=.9, borderaxespad=0)
 
 
 def scatter_panel(ax, values):
     for w, color in enumerate(CORRUPTION):
         for s, marker in enumerate(MARKERS):
-            ax.scatter(*values[w, s], color=color, marker=marker, s=44,
+            ax.scatter(*values[w, s], color=color, marker=marker, s=38,
                        edgecolor="white", linewidth=.45, zorder=3)
-    ax.set_xlabel("Mean predictive entropy (nats)")
-    ax.set_ylabel("Mean cross-entropy loss (nats)")
-    ax.xaxis.set_major_locator(MaxNLocator(6))
-    ax.yaxis.set_major_locator(MaxNLocator(6))
-    ax.grid()
-    ax.margins(.15)
+    ax.xaxis.set_major_locator(MaxNLocator(5))
+    ax.yaxis.set_major_locator(MaxNLocator(5))
+    ax.grid(axis="y")
+    ax.margins(.10)
 
 
 def scatter_figures(models, values, figures_dir):
-    packed, axs = plt.subplots(2, 2, figsize=(10, 7.5))
-    heading(
-        packed, "F1–F4  Predictive entropy and cross-entropy before adaptation",
-        "Each point is one corruption and severity, averaged across three shuffled image orders. "
-        "Axis ranges vary by model.",
-    )
-    packed.subplots_adjust(left=.085, right=.977, top=.752, bottom=.085, wspace=.27, hspace=.56)
+    packed, axs = plt.subplots(2, 2, figsize=(8.4, 6.5))
+    packed.suptitle("F1–F4. Predictive entropy and cross-entropy loss before adaptation", fontsize=16, y=.98)
+    packed.subplots_adjust(left=.10, right=.97, top=.765, bottom=.15, wspace=.22, hspace=.50)
+    packed.supxlabel("Mean predictive entropy (nats)", y=.078, fontsize=11)
+    packed.supylabel("Mean cross-entropy loss (nats)", x=.02, y=.455, fontsize=11)
+    note = "Each point averages three image orders for one corruption and severity."
+    packed.text(.5, .024, note + " Axis ranges vary by model.", ha="center", fontsize=9)
     scatter_keys(packed)
     for i, model in enumerate(models):
+        title = f"F{i + 1}. {model}"
         ax = axs.flat[i]
         scatter_panel(ax, values[i])
-        points = values[i].reshape(-1, 2)
-        r = np.corrcoef(points.T)[0, 1]
-        ax.set_title(f"F{i + 1}  {model}", loc="left", weight="bold", fontsize=12)
-        ax.set_title(f"Pearson r = {r:.3f}", loc="right", fontsize=9, color=SECONDARY)
-        single, axis = plt.subplots(figsize=(9, 5.2))
-        heading(single, f"F{i+1}  {model} | Entropy and loss before adaptation",
-                f"Twenty corruption–severity conditions. Mean of three seeds per point.  Pearson r = {r:.3f}.")
+        r = np.corrcoef(values[i].reshape(-1, 2).T)[0, 1]
+        ax.set_title(title, loc="left", fontsize=12)
+        ax.set_title(f"$r = {r:.3f}$", loc="right", fontsize=10)
+        single, axis = plt.subplots(figsize=(7.2, 5.1))
+        single.suptitle(f"{title}: Baseline entropy and loss", fontsize=15, y=.98)
         scatter_keys(single)
-        single.subplots_adjust(left=.105, right=.97, top=.77, bottom=.14)
+        single.subplots_adjust(left=.12, right=.96, top=.74, bottom=.19)
         scatter_panel(axis, values[i])
+        axis.set(xlabel="Mean predictive entropy (nats)", ylabel="Mean cross-entropy loss (nats)")
+        axis.set_title(f"Pearson $r = {r:.3f}$", loc="right", fontsize=10)
+        single.text(.5, .035, note, ha="center", fontsize=9)
         save(single, figures_dir, f"F{i+1}_baseline_entropy_loss")
         plt.close(single)
     return packed
 
 
 def accuracy_heatmap(models, change, images):
-    figure, axes = plt.subplots(2, 2, figsize=(10.8, 6.15))
-    figure.subplots_adjust(left=.196, right=.974, top=.772, bottom=.224, wspace=.61, hspace=.58)
-    heading(
-        figure,
-        "F5–F8  Change in top-1 accuracy with TENT",
-        "With TENT minus without TENT, averaged across three shuffled image orders.",
-    )
+    fig, axes = plt.subplots(2, 2, figsize=(8.4, 5.4), sharex=True, sharey=True)
+    fig.suptitle("F5–F8. Change in top-1 accuracy with TENT", fontsize=16, y=.98)
+    fig.subplots_adjust(left=.20, right=.97, top=.85, bottom=.275, wspace=.14, hspace=.37)
     limit = max(5, 5 * np.ceil(np.abs(change).max() / 5))
-    cmap = LinearSegmentedColormap.from_list(
-        "accuracy_change", ("#963f1c", "#f9f8f1", "#116866")
-    )
-
-    for weather, axis in enumerate(axes.flat):
-        values = change[:, weather]
-        image = axis.imshow(values, cmap=cmap, vmin=-limit, vmax=limit, aspect="auto", interpolation="none")
-        axis.set_title(f"F{weather+5}  {NAMES[weather]}", loc="left", fontsize=12,
-                       weight="bold", color=CORRUPTION[weather], pad=6)
-        axis.set_xticks(np.arange(5), range(1, 6))
-        axis.set_yticks(np.arange(4), models)
-        axis.tick_params(axis="both", length=0, pad=6, labelsize=9)
-        for spine in axis.spines.values():
-            spine.set_visible(False)
-        for index in np.arange(.5, 4, 1):
-            axis.axvline(index, color="white", lw=1)
-        for index in np.arange(.5, 3, 1):
-            axis.axhline(index, color="white", lw=1)
-        for model, severity in np.ndindex(values.shape):
-            value = values[model, severity]
-            axis.text(severity, model, f"{value:+.1f}", ha="center", va="center",
-                      color="white" if abs(value) >= 22 else INK, fontsize=10,
-                      weight="semibold" if abs(value) >= 22 else "normal")
-
-    figure.supxlabel("Corruption severity", x=.575, y=.134, fontsize=10)
-    color_axis = figure.add_axes([.36, .079, .43, .020])
-    colorbar = figure.colorbar(image, cax=color_axis, orientation="horizontal", ticks=[-limit, 0, limit])
-    colorbar.outline.set_edgecolor("#b8c8d4")
-    colorbar.ax.tick_params(length=2, labelsize=8, pad=2)
-    colorbar.set_label("Top-1 accuracy change (percentage points)", fontsize=8, labelpad=1)
-    figure.text(.085, .016, f"{images:,} images per run.", color=SECONDARY, fontsize=8)
-    return figure
+    cmap = LinearSegmentedColormap.from_list("accuracy_change", ("#97442c", "#fbfaf7", "#285f86"))
+    for w, ax in enumerate(axes.flat):
+        values = change[:, w]
+        im = ax.imshow(values, cmap=cmap, vmin=-limit, vmax=limit, aspect="auto", interpolation="none")
+        ax.set_title(f"F{w+5}. {NAMES[w]}", loc="left", fontsize=12)
+        ax.set_xticks(range(5), range(1, 6))
+        ax.set_yticks(range(4), models)
+        ax.tick_params(length=0)
+        ax.spines[:].set_visible(False)
+        for m, s in np.ndindex(values.shape):
+            value = values[m, s]
+            ax.text(s, m, f"{value:+.1f}", ha="center", va="center", fontsize=11,
+                    color="white" if abs(value) > .70 * limit else INK)
+    fig.text(.585, .193, "Corruption severity", ha="center")
+    bar = fig.colorbar(im, cax=fig.add_axes([.39, .115, .39, .020]),
+                       orientation="horizontal", ticks=np.linspace(-limit, limit, 5))
+    bar.outline.set_linewidth(.4)
+    bar.ax.tick_params(labelsize=9)
+    fig.text(.5, .022, f"TENT minus baseline (percentage points). Mean of three image orders, {images:,} images per run.",
+             ha="center", fontsize=9)
+    return fig
 
 
 def weighted_trailing(values, batch_sizes):
@@ -143,40 +122,39 @@ def stream_figure(models, streams, batch_sizes, metric):
     steps = np.r_[0, np.cumsum(batch_sizes[:-1])]
     series = streams.mean(axis=2)[..., metric]
     ylabel, title = (
-        ("Top-1 accuracy (%)", "F9  Chunked accuracy over the severity-5 stream")
-        if metric == 0 else ("Mean predictive entropy (nats)", "F10  Live entropy over the severity-5 stream")
+        ("Top-1 accuracy (%)", "F9. Chunked accuracy over the severity-5 stream")
+        if metric == 0 else ("Mean predictive entropy (nats)", "F10. Live entropy over the severity-5 stream")
     )
-    fig, axs = plt.subplots(4, 4, figsize=(11.8, 8), sharex=True, sharey=True)
-    heading(
-        fig, title, "Faint traces are batch means across three seeds. "
-        f"Dark traces are trailing {SMOOTHING_BATCHES}-batch means weighted by image count.",
-    )
+    fig, axs = plt.subplots(4, 4, figsize=(10, 6.75), sharex=True, sharey=True)
+    fig.suptitle(title, fontsize=16, y=.985)
     colors = (BASE, TENT)
-    styles = ((0, (3, 2)), "-")
-    key = [Line2D([], [], color=c, ls=s, label=n) for c, s, n in zip(colors, styles, METHODS)]
-    fig.legend(handles=key, bbox_to_anchor=(.98, .851), loc="center right", ncol=2, frameon=False, fontsize=9)
-    fig.subplots_adjust(left=.134, right=.982, top=.79, bottom=.10, hspace=.22, wspace=.16)
+    styles = ((0, (4, 2)), "-")
+    key = [Line2D([], [], color=c, ls=s, lw=1.5, label=n) for c, s, n in zip(colors, styles, METHODS)]
+    fig.legend(handles=key, bbox_to_anchor=(.5, .935), loc="upper center", ncol=2, frameon=False,
+               fontsize=10, borderaxespad=0)
+    fig.subplots_adjust(left=.16, right=.98, top=.83, bottom=.16, hspace=.26, wspace=.13)
     ylimit = 100 if metric == 0 else np.ceil(series.max() * 2) / 2
-    yticks = range(0, 101, 25) if metric == 0 else range(0, int(ylimit) + 1)
+    yticks = (0, 50, 100) if metric == 0 else range(0, int(ylimit) + 1)
     for m, w in np.ndindex(axs.shape):
         ax = axs[m, w]
         if m == 0:
-            ax.set_title(NAMES[w], loc="left", weight="bold", fontsize=11, color=CORRUPTION[w])
+            ax.set_title(NAMES[w], fontsize=12)
         if w == 0:
             ax.annotate(models[m].replace(" V2-Huge", "\nV2-Huge"), (0, .5),
-                        xycoords="axes fraction", xytext=(-33, 0), textcoords="offset points",
-                        ha="right", va="center", fontsize=9, weight="bold")
+                        xycoords="axes fraction", xytext=(-26, 0), textcoords="offset points",
+                        ha="right", va="center", fontsize=10)
         for method, (color, style) in enumerate(zip(colors, styles)):
             values = series[m, w, method]
-            ax.plot(steps, values, color=color, lw=.40, alpha=.30, rasterized=True)
-            ax.plot(steps, weighted_trailing(values, batch_sizes), color=color, ls=style, lw=1.40)
-        ax.set(xlim=(0, 50_000), ylim=(0, ylimit), yticks=yticks,
-               xticks=[0, 10_000, 20_000, 30_000, 40_000, 50_000],
-               xticklabels=["0", "10k", "20k", "30k", "40k", "50k"])
-        ax.grid()
-        ax.tick_params(labelsize=8)
-    fig.supxlabel("Images processed before batch", y=.029, fontsize=10)
-    fig.supylabel(ylabel, x=.022, fontsize=10)
+            ax.plot(steps, values, color=color, lw=.35, alpha=.23, rasterized=True)
+            ax.plot(steps, weighted_trailing(values, batch_sizes), color=color, ls=style, lw=1.25)
+        ax.set(xlim=(0, batch_sizes.sum()), ylim=(0, ylimit), yticks=yticks,
+               xticks=[0, 25_000, 50_000], xticklabels=["0", "25k", "50k"])
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=9)
+    fig.supxlabel("Images processed", x=.57, y=.082, fontsize=11)
+    fig.supylabel(ylabel, x=.014, y=.49, fontsize=11)
+    fig.text(.5, .023, f"Light lines show batch means across three seeds. Dark lines show image-weighted "
+             f"means over the last {SMOOTHING_BATCHES} batches.", ha="center", fontsize=9)
     return fig
 
 
@@ -201,33 +179,31 @@ def summary_tables(models, runs, params, tables_dir):
             writer = csv.writer(f)
             writer.writerow([col.replace("\n", " ") for col in header])
             writer.writerows(rows)
-    fig = plt.figure(figsize=(10, 6.7))
-    heading(fig, "Cost of test-time adaptation", "Parameter count, measured latency and overall top-1 accuracy change.")
-    boxes = [(0.085, .52, .835, .26), (0.085, .15, .835, .26)]
+    fig = plt.figure(figsize=(8.5, 5.8))
+    fig.suptitle("T1–T2. Cost of test-time adaptation", fontsize=16, y=.98)
+    boxes = [(.04, .57, .92, .27), (.04, .16, .92, .30)]
     for box, labels, cells, name, widths in zip(
-        boxes, columns, (t1, t2), ("T1  Parameters updated by TENT", "T2  Per-image latency and mean accuracy change"),
-        ((.24, .24, .24, .19), (.24, .15, .15, .12, .23)),
+        boxes, columns, (t1, t2), ("T1. Parameters updated by TENT", "T2. Per-image latency and mean top-1 accuracy change"),
+        ((.26, .25, .26, .23), (.25, .18, .18, .14, .25)),
     ):
         ax = fig.add_axes(box)
         ax.axis("off")
-        ax.set_title(name, loc="left", fontsize=12, weight="bold", pad=8)
+        ax.set_title(name, loc="left", fontsize=14, pad=9)
         tab = ax.table(cellText=cells, colLabels=labels, colWidths=widths, bbox=[0, 0, 1, 1],
                        cellLoc="right", colLoc="right")
         tab.auto_set_font_size(False)
-        tab.set_fontsize(9)
+        tab.set_fontsize(11)
         for (row, col), cell in tab.get_celld().items():
-            cell.set_edgecolor("white")
-            cell.set_facecolor("#e4edf4" if row == 0 else ("#f1f6f9" if row % 2 else "white"))
-            cell.get_text().set_color(INK)
+            cell.visible_edges = "TB" if row == 0 else ("B" if row == len(cells) else "")
+            cell.set_edgecolor(SECONDARY)
+            cell.set_linewidth(.65)
             if row == 0:
-                cell.get_text().set_weight("bold")
-                cell.set_height(cell.get_height() * 1.20)
+                cell.set_height(cell.get_height() * 1.60)
             if col == 0:
                 cell.set_text_props(ha="left")
-    fig.text(.085, .095, "T2 averages four corruptions, five severities and three seeds. "
-             "Hardware and timing scopes differ by model.", fontsize=8, color=SECONDARY)
-    fig.text(.085, .061, "Use the slowdown for the within-model comparison in each recorded setup.",
-             fontsize=8, color=SECONDARY)
+    fig.text(.04, .082, "T2 averages four corruptions, five severities and three seeds.", fontsize=10)
+    fig.text(.04, .046, "Hardware and timing methods differ across models. Slowdown compares runs within each model.",
+             fontsize=10)
     return fig
 
 
