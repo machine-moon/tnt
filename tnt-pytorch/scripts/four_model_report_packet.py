@@ -151,7 +151,7 @@ def stream_figure(models, streams, batch_sizes, metric):
                xticks=[0, 25_000, 50_000], xticklabels=["0", "25k", "50k"])
         ax.grid(axis="y")
         ax.tick_params(labelsize=9)
-    fig.supxlabel("Images processed before batch", x=.57, y=.082, fontsize=11)
+    fig.supxlabel("Images processed", x=.57, y=.082, fontsize=11)
     fig.supylabel(ylabel, x=.014, y=.49, fontsize=11)
     fig.text(.5, .023, f"Light lines show batch means across three seeds. Dark lines show image-weighted "
              f"means over the last {SMOOTHING_BATCHES} batches.", ha="center", fontsize=9)
