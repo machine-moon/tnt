@@ -83,9 +83,11 @@ def scatter_figures(models, values, figures_dir):
 
 
 def accuracy_heatmap(models, change, images):
-    fig, axes = plt.subplots(2, 2, figsize=(8.4, 5.4), sharex=True, sharey=True)
+    fig, axes = plt.subplots(2, 2, figsize=(11.6, 5.4), sharex=True, sharey=True)
     fig.suptitle("F5–F8. Change in top-1 accuracy with TENT", fontsize=16, y=.98)
-    fig.subplots_adjust(left=.20, right=.97, top=.85, bottom=.275, wspace=.14, hspace=.37)
+    left, right = .13, .985
+    grid_center = (left + right) / 2
+    fig.subplots_adjust(left=left, right=right, top=.85, bottom=.275, wspace=.085, hspace=.37)
     limit = max(5, 5 * np.ceil(np.abs(change).max() / 5))
     cmap = LinearSegmentedColormap.from_list("accuracy_change", ("#97442c", "#fbfaf7", "#285f86"))
     for w, ax in enumerate(axes.flat):
@@ -100,8 +102,9 @@ def accuracy_heatmap(models, change, images):
             value = values[m, s]
             ax.text(s, m, f"{value:+.1f}", ha="center", va="center", fontsize=11,
                     color="white" if abs(value) > .70 * limit else INK)
-    fig.text(.585, .193, "Corruption severity", ha="center")
-    bar = fig.colorbar(im, cax=fig.add_axes([.39, .115, .39, .020]),
+    fig.text(grid_center, .193, "Corruption severity", ha="center")
+    bar_width = .39
+    bar = fig.colorbar(im, cax=fig.add_axes([grid_center - bar_width / 2, .115, bar_width, .020]),
                        orientation="horizontal", ticks=np.linspace(-limit, limit, 5))
     bar.outline.set_linewidth(.4)
     bar.ax.tick_params(labelsize=9)
